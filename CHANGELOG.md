@@ -2,6 +2,11 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.0] - Em desenvolvimento
+
+### Planejado / Em andamento
+- Novas melhorias e recursos desenvolvidos na branch `v1.1` (merge na `main` somente sob solicitação).
+
 ## [1.0.0] - 2026-12-02
 
 ### Adicionado
