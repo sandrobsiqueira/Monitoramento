@@ -18,6 +18,54 @@ export interface UserRecord {
   updated_at: string;
 }
 
+export interface AssetGroupSummary {
+  id: number;
+  nome: string;
+  cor: string;
+  icone: string;
+}
+
+export interface AssetGroup {
+  id: number;
+  nome: string;
+  descricao: string;
+  cor: string;
+  icone: string;
+  ativos_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssetGroupPayload {
+  nome: string;
+  descricao?: string;
+  cor?: string;
+  icone?: string;
+}
+
+export type AuditAction = 'CREATE' | 'UPDATE' | 'DELETE';
+
+export interface AuditLogRecord {
+  id: number;
+  usuario_id: number | null;
+  usuario_nome: string;
+  entidade: string;
+  entidade_id: number;
+  acao: AuditAction;
+  dados_anteriores: Record<string, unknown> | null;
+  dados_novos: Record<string, unknown> | null;
+  ip_origem: string | null;
+  created_at: string;
+}
+
+export interface AuditLogListResponse {
+  logs: AuditLogRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
 export interface NetworkAsset {
   id: number;
   name: string;
@@ -43,6 +91,9 @@ export interface NetworkAsset {
   last_checked_at: string | null;
   created_at: string;
   simulated_fault?: boolean;
+  mac_address?: string | null;
+  grupo_id?: number | null;
+  grupo?: AssetGroupSummary | null;
 }
 
 export interface TelemetryPoint {
@@ -161,6 +212,8 @@ export interface InventoryAsset {
   status_monitoramento: boolean;
   ultima_verificacao: string;
   network_asset_id: number | null;
+  grupo_id: number | null;
+  grupo: AssetGroupSummary | null;
   monitoring_status?: AssetStatus | null;
   last_ping_ms?: number | null;
   created_at: string;
@@ -177,6 +230,7 @@ export interface InventoryAssetPayload {
   firmware?: string | null;
   asset_type?: AssetType;
   status_monitoramento: boolean;
+  grupo_id?: number | null;
 }
 
 export type DiscoverySyncStatus = 'pendente' | 'cadastrado' | 'ip_atualizado';

@@ -24,6 +24,7 @@ function formatDateBr(iso: string | null | undefined): string {
 function buildRows(assets: InventoryAsset[]) {
   return assets.map((asset) => ({
     Nome: asset.nome,
+    Grupo: asset.grupo?.nome || 'Sem grupo',
     IP: asset.ip_address,
     'MAC Address': asset.mac_address,
     Fabricante: asset.fabricante,
@@ -40,6 +41,7 @@ export function exportInventoryCsv(assets: InventoryAsset[]): void {
   const rows = buildRows(assets);
   const headers = [
     'Nome',
+    'Grupo',
     'IP',
     'MAC Address',
     'Fabricante',
@@ -70,6 +72,7 @@ export function exportInventoryExcel(assets: InventoryAsset[]): void {
   const worksheet = XLSX.utils.json_to_sheet(rows);
   worksheet['!cols'] = [
     { wch: 24 }, // Nome
+    { wch: 18 }, // Grupo
     { wch: 16 }, // IP
     { wch: 20 }, // MAC
     { wch: 24 }, // Fabricante
@@ -128,6 +131,7 @@ export function exportInventoryPdf(assets: InventoryAsset[], filterDescription?:
     head: [
       [
         'Nome',
+        'Grupo',
         'IP',
         'MAC Address',
         'Fabricante',
@@ -139,6 +143,7 @@ export function exportInventoryPdf(assets: InventoryAsset[], filterDescription?:
     ],
     body: assets.map((a) => [
       a.nome,
+      a.grupo?.nome || 'Sem grupo',
       a.ip_address,
       a.mac_address,
       a.fabricante,

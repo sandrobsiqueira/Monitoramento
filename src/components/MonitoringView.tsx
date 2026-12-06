@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type {
   ActiveScreenAlert,
+  AssetGroup,
   AssetStatus,
   AssetType,
   MonitoringSnapshotResponse,
@@ -36,6 +37,7 @@ import {
 
 interface MonitoringViewProps {
   snapshot: MonitoringSnapshotResponse | null;
+  groups: AssetGroup[];
   loading: boolean;
   userRole: UserRole;
   onRefresh: () => Promise<void>;
@@ -113,6 +115,7 @@ function AssetStatusIcon({
 
 export function MonitoringView({
   snapshot,
+  groups,
   loading,
   userRole,
   onRefresh,
@@ -124,6 +127,7 @@ export function MonitoringView({
   onGoToAssets,
 }: MonitoringViewProps) {
   const [filter, setFilter] = useState<FilterKey>('todos');
+  const [groupFilter, setGroupFilter] = useState<string>('todos');
   const [search, setSearch] = useState('');
   const [busyAssetId, setBusyAssetId] = useState<number | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
@@ -140,14 +144,23 @@ export function MonitoringView({
       ) {
         return false;
       }
+      if (groupFilter === 'sem_grupo' && asset.grupo_id) return false;
+      if (
+        groupFilter !== 'todos' &&
+        groupFilter !== 'sem_grupo' &&
+        String(asset.grupo_id ?? '') !== groupFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         asset.name.toLowerCase().includes(q) ||
         asset.ip_address.toLowerCase().includes(q) ||
-        asset.location.toLowerCase().includes(q)
+        asset.location.toLowerCase().includes(q) ||
+        (asset.grupo?.nome.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [snapshot, filter, search]);
+  }, [snapshot, filter, groupFilter, search]);
 
   const telemetryAssets = filteredAssets.filter((a) => a.asset_type !== 'periferico');
   const peripheralAssets = filteredAssets.filter((a) => a.asset_type === 'periferico');
@@ -317,7 +330,22 @@ export function MonitoringView({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="relative flex-1 sm:w-64">
+          <select
+            aria-label="Filtrar monitoramento por grupo"
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+          >
+            <option value="todos">Todos os grupos</option>
+            <option value="sem_grupo">Sem grupo</option>
+            {groups.map((g) => (
+              <option key={g.id} value={String(g.id)}>
+                Grupo: {g.nome}
+              </option>
+            ))}
+          </select>
+
+          <div className="relative flex-1 sm:w-56">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -453,7 +481,28 @@ export function MonitoringView({
                     <div className="flex items-start gap-3 min-w-0">
                       <AssetStatusIcon status={asset.status} size="md" />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          {asset.grupo ? (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+                              style={{
+                                backgroundColor: `${asset.grupo.cor}1a`,
+                                borderColor: `${asset.grupo.cor}55`,
+                                color: asset.grupo.cor,
+                              }}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: asset.grupo.cor }}
+                                aria-hidden="true"
+                              />
+                              <span>{asset.grupo.nome}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                              Sem grupo
+                            </span>
+                          )}
                           <span>{assetTypeLabel(asset.asset_type)}</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-slate-700">{asset.ip_address}</span>
@@ -643,6 +692,7 @@ export function MonitoringView({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Periférico</th>
+                    <th className="py-3 px-4">Grupo</th>
                     <th className="py-3 px-4">IP / Host</th>
                     <th className="py-3 px-4">Localização</th>
                     <th className="py-3 px-4">Alerta</th>
@@ -670,6 +720,27 @@ export function MonitoringView({
                               <span>{asset.name}</span>
                             </button>
                           </div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {asset.grupo ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+                              style={{
+                                backgroundColor: `${asset.grupo.cor}1a`,
+                                borderColor: `${asset.grupo.cor}55`,
+                                color: asset.grupo.cor,
+                              }}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: asset.grupo.cor }}
+                                aria-hidden="true"
+                              />
+                              <span>{asset.grupo.nome}</span>
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">Sem grupo</span>
+                          )}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-slate-700">
                           {asset.ip_address}

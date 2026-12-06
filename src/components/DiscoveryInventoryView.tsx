@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   ArpScanResult,
+  AssetGroup,
   AssetType,
   DiscoveredDevice,
   InventoryAsset,
@@ -53,6 +54,7 @@ interface InventoryFormState {
   localizacao: string;
   firmware: string;
   asset_type: AssetType;
+  grupo_id: string;
   status_monitoramento: boolean;
 }
 
@@ -65,6 +67,7 @@ const EMPTY_FORM: InventoryFormState = {
   localizacao: '',
   firmware: '',
   asset_type: 'servidor',
+  grupo_id: '',
   status_monitoramento: true,
 };
 
@@ -79,10 +82,12 @@ export function DiscoveryInventoryView({
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<ArpScanResult | null>(null);
   const [inventory, setInventory] = useState<InventoryAsset[]>([]);
+  const [groups, setGroups] = useState<AssetGroup[]>([]);
   const [loadingInventory, setLoadingInventory] = useState(true);
 
   // Filtros do inventário
   const [search, setSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState('todos');
   const [vendorFilter, setVendorFilter] = useState('todos');
   const [locationFilter, setLocationFilter] = useState('todos');
   const [monitoringFilter, setMonitoringFilter] = useState<'todos' | 'ativos' | 'inativos'>('todos');
@@ -104,14 +109,16 @@ export function DiscoveryInventoryView({
   async function loadAll() {
     setLoadingInventory(true);
     try {
-      const [subRes, invRes, lastRes] = await Promise.all([
+      const [subRes, invRes, lastRes, groupsRes] = await Promise.all([
         api.getDiscoverySubnets(),
         api.listInventory(),
         api.getLastDiscoveryScan(),
+        api.listGroups(),
       ]);
       setSubnets(subRes.subnets);
       setSubnetInput((prev) => (prev === '192.168.1.0/24' && subRes.defaultSubnet ? subRes.defaultSubnet : prev));
       setInventory(invRes.assets);
+      setGroups(groupsRes.groups);
       if (lastRes.result) {
         setScanResult(lastRes.result);
       }
@@ -179,6 +186,10 @@ export function DiscoveryInventoryView({
   const filteredInventory = useMemo(() => {
     const q = search.trim().toLowerCase();
     return inventory.filter((item) => {
+      if (groupFilter === 'sem_grupo' && item.grupo_id !== null) return false;
+      if (groupFilter !== 'todos' && groupFilter !== 'sem_grupo' && String(item.grupo_id ?? '') !== groupFilter) {
+        return false;
+      }
       if (vendorFilter !== 'todos' && item.fabricante !== vendorFilter) return false;
       if (locationFilter !== 'todos' && item.localizacao !== locationFilter) return false;
       if (monitoringFilter === 'ativos' && !item.status_monitoramento) return false;
@@ -190,10 +201,11 @@ export function DiscoveryInventoryView({
         item.mac_address.toLowerCase().includes(q) ||
         item.fabricante.toLowerCase().includes(q) ||
         item.modelo.toLowerCase().includes(q) ||
-        item.localizacao.toLowerCase().includes(q)
+        item.localizacao.toLowerCase().includes(q) ||
+        (item.grupo?.nome.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [inventory, search, vendorFilter, locationFilter, monitoringFilter]);
+  }, [inventory, search, groupFilter, vendorFilter, locationFilter, monitoringFilter]);
 
   async function handleRunScan() {
     if (!isValidCidrSubnet(subnetInput)) {
@@ -248,6 +260,7 @@ export function DiscoveryInventoryView({
       localizacao: '',
       firmware: device.firmware ?? '',
       asset_type: device.suggested_asset_type,
+      grupo_id: '',
       status_monitoramento: true,
     });
     setFormError(null);
@@ -265,6 +278,7 @@ export function DiscoveryInventoryView({
       localizacao: asset.localizacao,
       firmware: asset.firmware ?? '',
       asset_type: asset.asset_type,
+      grupo_id: asset.grupo_id ? String(asset.grupo_id) : '',
       status_monitoramento: asset.status_monitoramento,
     });
     setFormError(null);
@@ -297,6 +311,7 @@ export function DiscoveryInventoryView({
       localizacao: form.localizacao.trim(),
       firmware: form.firmware.trim() ? form.firmware.trim() : null,
       asset_type: form.asset_type,
+      grupo_id: form.grupo_id ? Number(form.grupo_id) : null,
       status_monitoramento: form.status_monitoramento,
     };
 
@@ -349,6 +364,12 @@ export function DiscoveryInventoryView({
   function buildFilterSummaryText(): string | undefined {
     const parts: string[] = [];
     if (search.trim()) parts.push(`Busca="${search.trim()}"`);
+    if (groupFilter === 'sem_grupo') {
+      parts.push('Grupo=Sem grupo');
+    } else if (groupFilter !== 'todos') {
+      const grp = groups.find((g) => String(g.id) === groupFilter);
+      parts.push(`Grupo=${grp?.nome ?? groupFilter}`);
+    }
     if (vendorFilter !== 'todos') parts.push(`Fabricante=${vendorFilter}`);
     if (locationFilter !== 'todos') parts.push(`Localização=${locationFilter}`);
     if (monitoringFilter === 'ativos') parts.push('Somente Monitorados');
@@ -750,7 +771,7 @@ export function DiscoveryInventoryView({
           {/* Filtros + Botões de Exportação */}
           <div className="p-4 border-b border-slate-200 bg-slate-50/40 space-y-3">
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 flex-1">
                 <div className="relative">
                   <Search
                     className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -760,10 +781,25 @@ export function DiscoveryInventoryView({
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Buscar nome, IP, MAC, modelo..."
+                    placeholder="Buscar nome, IP, MAC, grupo..."
                     className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
                   />
                 </div>
+
+                <select
+                  aria-label="Filtrar por grupo"
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value)}
+                  className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  <option value="todos">Todos os grupos</option>
+                  <option value="sem_grupo">Sem grupo</option>
+                  {groups.map((g) => (
+                    <option key={g.id} value={String(g.id)}>
+                      {g.nome}
+                    </option>
+                  ))}
+                </select>
 
                 <select
                   aria-label="Filtrar por fabricante"
@@ -857,6 +893,7 @@ export function DiscoveryInventoryView({
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
                       <th className="py-3 px-4">Nome / Tipo</th>
+                      <th className="py-3 px-4">Grupo</th>
                       <th className="py-3 px-4">IP / MAC Address</th>
                       <th className="py-3 px-4">Fabricante / Modelo</th>
                       <th className="py-3 px-4">Localização</th>
@@ -871,6 +908,29 @@ export function DiscoveryInventoryView({
                         <td className="py-3 px-4">
                           <p className="font-semibold text-slate-900">{asset.nome}</p>
                           <p className="text-xs text-slate-500">{assetTypeLabel(asset.asset_type)}</p>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {asset.grupo ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border"
+                              style={{
+                                backgroundColor: `${asset.grupo.cor}1a`,
+                                borderColor: `${asset.grupo.cor}55`,
+                                color: asset.grupo.cor,
+                              }}
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: asset.grupo.cor }}
+                                aria-hidden="true"
+                              />
+                              <span>{asset.grupo.nome}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                              Sem grupo
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">
                           <p className="font-semibold text-slate-800">{asset.ip_address}</p>
@@ -1156,7 +1216,26 @@ export function DiscoveryInventoryView({
                   </select>
                 </div>
 
-                <div className="flex items-end">
+                <div>
+                  <label htmlFor="inv-grupo" className="block text-xs font-medium text-slate-700">
+                    Grupo de Ativo
+                  </label>
+                  <select
+                    id="inv-grupo"
+                    value={form.grupo_id}
+                    onChange={(e) => setForm({ ...form, grupo_id: e.target.value })}
+                    className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  >
+                    <option value="">Sem grupo</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={String(g.id)}>
+                        {g.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
                   <label className="w-full min-h-[38px] px-3 py-2 rounded-lg border border-sky-200 bg-sky-50 flex items-center gap-2.5 cursor-pointer">
                     <input
                       type="checkbox"

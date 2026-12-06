@@ -1,5 +1,8 @@
 import type {
   ArpScanResult,
+  AssetGroup,
+  AssetGroupPayload,
+  AuditLogListResponse,
   AuthSessionResponse,
   AuthStatusResponse,
   EmailOutboxItem,
@@ -139,14 +142,16 @@ export const api = {
   },
 
   // Assets
-  listAssets(): Promise<{ assets: NetworkAsset[] }> {
-    return request<{ assets: NetworkAsset[] }>('/api/assets');
+  listAssets(grupoId?: string): Promise<{ assets: NetworkAsset[] }> {
+    const qs = grupoId && grupoId !== 'todos' ? `?grupo_id=${encodeURIComponent(grupoId)}` : '';
+    return request<{ assets: NetworkAsset[] }>(`/api/assets${qs}`);
   },
 
   createAsset(payload: {
     name: string;
     asset_type: string;
     ip_address: string;
+    mac_address?: string | null;
     location: string;
     alert_mode: string;
     alert_email: string;
@@ -154,6 +159,7 @@ export const api = {
     cpu_threshold: number;
     temp_threshold: number;
     ping_threshold_ms: number;
+    grupo_id?: number | null;
   }): Promise<{ asset: NetworkAsset }> {
     return request<{ asset: NetworkAsset }>('/api/assets', {
       method: 'POST',
@@ -167,6 +173,7 @@ export const api = {
       name: string;
       asset_type: string;
       ip_address: string;
+      mac_address: string | null;
       location: string;
       alert_mode: string;
       alert_email: string;
@@ -175,6 +182,7 @@ export const api = {
       temp_threshold: number;
       ping_threshold_ms: number;
       monitoring_enabled: boolean;
+      grupo_id: number | null;
     }>,
   ): Promise<{ asset: NetworkAsset }> {
     return request<{ asset: NetworkAsset }>(`/api/assets/${id}`, {
@@ -314,8 +322,54 @@ export const api = {
     });
   },
 
-  listInventory(): Promise<{ assets: InventoryAsset[] }> {
-    return request<{ assets: InventoryAsset[] }>('/api/inventory');
+  listInventory(grupoId?: string): Promise<{ assets: InventoryAsset[] }> {
+    const qs = grupoId && grupoId !== 'todos' ? `?grupo_id=${encodeURIComponent(grupoId)}` : '';
+    return request<{ assets: InventoryAsset[] }>(`/api/inventory${qs}`);
+  },
+
+  // Asset Groups
+  listGroups(): Promise<{ groups: AssetGroup[] }> {
+    return request<{ groups: AssetGroup[] }>('/api/groups');
+  },
+
+  createGroup(payload: AssetGroupPayload): Promise<{ group: AssetGroup }> {
+    return request<{ group: AssetGroup }>('/api/groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateGroup(id: number, payload: Partial<AssetGroupPayload>): Promise<{ group: AssetGroup }> {
+    return request<{ group: AssetGroup }>(`/api/groups/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteGroup(id: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/groups/${id}`, { method: 'DELETE' });
+  },
+
+  // Audit Logs (read-only)
+  listAuditLogs(params?: {
+    entidade?: string;
+    acao?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<AuditLogListResponse> {
+    const qs = new URLSearchParams();
+    if (params?.entidade && params.entidade !== 'todas') qs.set('entidade', params.entidade);
+    if (params?.acao && params.acao !== 'todas') qs.set('acao', params.acao);
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<AuditLogListResponse>(`/api/audit${suffix}`);
   },
 
   createInventoryAsset(payload: InventoryAssetPayload): Promise<{ asset: InventoryAsset }> {

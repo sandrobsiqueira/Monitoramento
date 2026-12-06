@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AlertMode,
+  AssetGroup,
   AssetStatus,
   AssetType,
   EmailOutboxItem,
@@ -136,17 +137,81 @@ export function initDatabase(): void {
       FOREIGN KEY (network_asset_id) REFERENCES network_assets(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS grupos_ativos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      descricao TEXT NOT NULL DEFAULT '',
+      cor TEXT NOT NULL DEFAULT '#0284c7',
+      icone TEXT NOT NULL DEFAULT 'layers',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS auditoria_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      usuario_id INTEGER,
+      usuario_nome TEXT NOT NULL DEFAULT 'sistema',
+      entidade TEXT NOT NULL,
+      entidade_id INTEGER NOT NULL,
+      acao TEXT NOT NULL CHECK(acao IN ('CREATE', 'UPDATE', 'DELETE')),
+      dados_anteriores TEXT,
+      dados_novos TEXT,
+      ip_origem TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_mac ON inventory_assets(mac_address);
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_ip ON inventory_assets(ip_address);
+    CREATE INDEX IF NOT EXISTS idx_auditoria_entidade ON auditoria_logs(entidade);
+    CREATE INDEX IF NOT EXISTS idx_auditoria_acao ON auditoria_logs(acao);
+    CREATE INDEX IF NOT EXISTS idx_auditoria_created ON auditoria_logs(created_at);
   `);
 
-  // Non-destructive migration for existing databases created before error_message column
+  // Migrações não-destrutivas para bancos já existentes
   const outboxCols = db.prepare('PRAGMA table_info(email_outbox)').all() as Array<{ name: string }>;
   if (!outboxCols.some((c) => c.name === 'error_message')) {
     db.exec("ALTER TABLE email_outbox ADD COLUMN error_message TEXT NOT NULL DEFAULT ''");
   }
 
+  const invCols = db.prepare('PRAGMA table_info(inventory_assets)').all() as Array<{ name: string }>;
+  if (!invCols.some((c) => c.name === 'grupo_id')) {
+    db.exec('ALTER TABLE inventory_assets ADD COLUMN grupo_id INTEGER REFERENCES grupos_ativos(id) ON DELETE SET NULL');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_inventory_assets_grupo ON inventory_assets(grupo_id)');
+
+  const netCols = db.prepare('PRAGMA table_info(network_assets)').all() as Array<{ name: string }>;
+  if (!netCols.some((c) => c.name === 'grupo_id')) {
+    db.exec('ALTER TABLE network_assets ADD COLUMN grupo_id INTEGER REFERENCES grupos_ativos(id) ON DELETE SET NULL');
+  }
+  if (!netCols.some((c) => c.name === 'mac_address')) {
+    db.exec('ALTER TABLE network_assets ADD COLUMN mac_address TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_network_assets_grupo ON network_assets(grupo_id)');
+
+  seedDefaultGroupsIfEmpty();
   seedInitialAssetsIfEmpty();
+}
+
+function seedDefaultGroupsIfEmpty(): void {
+  const row = db.prepare('SELECT COUNT(*) as count FROM grupos_ativos').get() as { count: number };
+  if (row.count > 0) return;
+
+  const insertGroup = db.prepare(
+    `INSERT INTO grupos_ativos (nome, descricao, cor, icone, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const nowIso = new Date().toISOString();
+  const defaults: Array<[string, string, string, string]> = [
+    ['Servidores', 'Servidores físicos, máquinas virtuais e hosts críticos', '#0284c7', 'server'],
+    ['Switches', 'Switches de núcleo, distribuição e acesso de rede', '#7c3aed', 'network'],
+    ['Roteadores', 'Gateways, firewalls e roteadores de borda/WAN', '#0d9488', 'router'],
+    ['Access Points', 'Pontos de acesso Wi-Fi corporativos', '#2563eb', 'wifi'],
+    ['Impressoras', 'Impressoras multifuncionais e térmicas de rede', '#d97706', 'printer'],
+    ['Câmeras', 'Câmeras IP, NVRs e dispositivos de segurança', '#dc2626', 'camera'],
+  ];
+  for (const [nome, descricao, cor, icone] of defaults) {
+    insertGroup.run(nome, descricao, cor, icone, nowIso, nowIso);
+  }
 }
 
 function seedInitialAssetsIfEmpty(): void {
@@ -438,12 +503,55 @@ export interface RawAssetRow {
   downtime_started_at: string | null;
   last_checked_at: string | null;
   created_at: string;
+  mac_address?: string | null;
+  resolved_mac_address?: string | null;
+  grupo_id?: number | null;
+  grupo_nome?: string | null;
+  grupo_cor?: string | null;
+  grupo_icone?: string | null;
 }
 
 export function mapAssetRow(row: RawAssetRow): NetworkAsset {
+  const grupo =
+    row.grupo_id && row.grupo_nome
+      ? {
+          id: row.grupo_id,
+          nome: row.grupo_nome,
+          cor: row.grupo_cor || '#0284c7',
+          icone: row.grupo_icone || 'layers',
+        }
+      : null;
+
+  const rawMac = row.resolved_mac_address ?? row.mac_address ?? null;
+  const normalizedMac = rawMac && rawMac.trim() ? rawMac.trim().toUpperCase() : null;
+
   return {
-    ...row,
+    id: row.id,
+    name: row.name,
+    asset_type: row.asset_type,
+    ip_address: row.ip_address,
+    location: row.location,
+    alert_mode: row.alert_mode,
+    alert_email: row.alert_email,
+    check_interval_sec: row.check_interval_sec,
+    cpu_threshold: row.cpu_threshold,
+    temp_threshold: row.temp_threshold,
+    ping_threshold_ms: row.ping_threshold_ms,
     monitoring_enabled: Boolean(row.monitoring_enabled),
+    status: row.status,
+    last_ping_ms: row.last_ping_ms,
+    cpu_usage: row.cpu_usage,
+    memory_usage: row.memory_usage,
+    temperature_c: row.temperature_c,
+    network_rx_mbps: row.network_rx_mbps,
+    network_tx_mbps: row.network_tx_mbps,
+    packet_loss_pct: row.packet_loss_pct,
+    downtime_started_at: row.downtime_started_at,
+    last_checked_at: row.last_checked_at,
+    created_at: row.created_at,
+    mac_address: normalizedMac,
+    grupo_id: row.grupo_id ?? null,
+    grupo,
   };
 }
 
@@ -528,6 +636,30 @@ export function saveStoredSmtpSettings(params: {
   return getStoredSmtpSettings()!;
 }
 
+export interface RawAssetGroupRow {
+  id: number;
+  nome: string;
+  descricao: string;
+  cor: string;
+  icone: string;
+  ativos_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function mapAssetGroupRow(row: RawAssetGroupRow): AssetGroup {
+  return {
+    id: row.id,
+    nome: row.nome,
+    descricao: row.descricao,
+    cor: row.cor || '#0284c7',
+    icone: row.icone || 'layers',
+    ativos_count: Number(row.ativos_count ?? 0),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
 export interface RawInventoryRow {
   id: number;
   nome: string;
@@ -541,6 +673,10 @@ export interface RawInventoryRow {
   status_monitoramento: number;
   ultima_verificacao: string;
   network_asset_id: number | null;
+  grupo_id?: number | null;
+  grupo_nome?: string | null;
+  grupo_cor?: string | null;
+  grupo_icone?: string | null;
   created_at: string;
   updated_at: string;
   monitoring_status?: AssetStatus | null;
@@ -548,6 +684,16 @@ export interface RawInventoryRow {
 }
 
 export function mapInventoryRow(row: RawInventoryRow): InventoryAsset {
+  const grupo =
+    row.grupo_id && row.grupo_nome
+      ? {
+          id: row.grupo_id,
+          nome: row.grupo_nome,
+          cor: row.grupo_cor || '#0284c7',
+          icone: row.grupo_icone || 'layers',
+        }
+      : null;
+
   return {
     id: row.id,
     nome: row.nome,
@@ -561,6 +707,8 @@ export function mapInventoryRow(row: RawInventoryRow): InventoryAsset {
     status_monitoramento: Boolean(row.status_monitoramento),
     ultima_verificacao: row.ultima_verificacao,
     network_asset_id: row.network_asset_id ?? null,
+    grupo_id: row.grupo_id ?? null,
+    grupo,
     monitoring_status: row.monitoring_status ?? null,
     last_ping_ms: row.last_ping_ms ?? null,
     created_at: row.created_at,

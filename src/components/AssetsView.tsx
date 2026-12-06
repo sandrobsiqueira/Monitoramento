@@ -1,14 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Layers,
   Pencil,
   Plus,
+  Radar,
   Search,
   Server,
   Trash2,
   X,
 } from 'lucide-react';
-import type { AlertMode, AssetType, NetworkAsset } from '../types/models';
+import type { AlertMode, AssetGroup, AssetType, NetworkAsset } from '../types/models';
+import type { AppSection } from './AppShell';
 import { api } from '../services/api';
 import {
   alertModeLabel,
@@ -18,7 +21,9 @@ import {
 
 interface AssetsViewProps {
   assets: NetworkAsset[];
+  groups: AssetGroup[];
   onRefresh: () => Promise<void>;
+  onNavigateSection?: (section: AppSection) => void;
   createSignal: number;
 }
 
@@ -26,6 +31,7 @@ interface AssetFormState {
   name: string;
   asset_type: AssetType;
   ip_address: string;
+  mac_address: string;
   location: string;
   alert_mode: AlertMode;
   alert_email: string;
@@ -34,12 +40,14 @@ interface AssetFormState {
   temp_threshold: number;
   ping_threshold_ms: number;
   monitoring_enabled: boolean;
+  grupo_id: string;
 }
 
 const EMPTY_FORM: AssetFormState = {
   name: '',
   asset_type: 'servidor',
   ip_address: '',
+  mac_address: '',
   location: '',
   alert_mode: 'tela',
   alert_email: '',
@@ -48,11 +56,19 @@ const EMPTY_FORM: AssetFormState = {
   temp_threshold: 75,
   ping_threshold_ms: 120,
   monitoring_enabled: true,
+  grupo_id: '',
 };
 
-export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps) {
+export function AssetsView({
+  assets,
+  groups,
+  onRefresh,
+  onNavigateSection,
+  createSignal,
+}: AssetsViewProps) {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'todos' | AssetType>('todos');
+  const [groupFilter, setGroupFilter] = useState<string>('todos');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<NetworkAsset | null>(null);
   const [form, setForm] = useState<AssetFormState>(EMPTY_FORM);
@@ -71,14 +87,24 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
     const q = search.trim().toLowerCase();
     return assets.filter((a) => {
       if (typeFilter !== 'todos' && a.asset_type !== typeFilter) return false;
+      if (groupFilter === 'none' && a.grupo_id) return false;
+      if (
+        groupFilter !== 'todos' &&
+        groupFilter !== 'none' &&
+        String(a.grupo_id ?? '') !== groupFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         a.name.toLowerCase().includes(q) ||
         a.ip_address.toLowerCase().includes(q) ||
-        a.location.toLowerCase().includes(q)
+        (a.mac_address?.toLowerCase().includes(q) ?? false) ||
+        a.location.toLowerCase().includes(q) ||
+        (a.grupo?.nome.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [assets, search, typeFilter]);
+  }, [assets, search, typeFilter, groupFilter]);
 
   function openCreateModal() {
     setEditingAsset(null);
@@ -93,6 +119,7 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
       name: asset.name,
       asset_type: asset.asset_type,
       ip_address: asset.ip_address,
+      mac_address: asset.mac_address ?? '',
       location: asset.location,
       alert_mode: asset.alert_mode,
       alert_email: asset.alert_email,
@@ -101,6 +128,7 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
       temp_threshold: asset.temp_threshold,
       ping_threshold_ms: asset.ping_threshold_ms,
       monitoring_enabled: asset.monitoring_enabled,
+      grupo_id: asset.grupo_id ? String(asset.grupo_id) : '',
     });
     setError(null);
     setModalOpen(true);
@@ -115,13 +143,19 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
       return;
     }
 
+    const payload = {
+      ...form,
+      mac_address: form.mac_address.trim() ? form.mac_address.trim() : null,
+      grupo_id: form.grupo_id ? Number(form.grupo_id) : null,
+    };
+
     setSaving(true);
     try {
       if (editingAsset) {
-        await api.updateAsset(editingAsset.id, form);
+        await api.updateAsset(editingAsset.id, payload);
         setFeedback(`Ativo "${form.name.trim()}" atualizado com sucesso.`);
       } else {
-        await api.createAsset(form);
+        await api.createAsset(payload);
         setFeedback(`Ativo "${form.name.trim()}" cadastrado e adicionado ao monitoramento.`);
       }
       setModalOpen(false);
@@ -170,8 +204,38 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
         </div>
       )}
 
+      {/* Abas da Seção Ativos (padrão: Cadastro de Ativo de Rede) */}
+      {onNavigateSection && (
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit">
+          <button
+            type="button"
+            aria-current="page"
+            className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md bg-white text-slate-900 shadow-xs inline-flex items-center gap-1.5 cursor-default whitespace-nowrap"
+          >
+            <Server className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+            <span>Cadastro de Ativo de Rede</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateSection('inventory')}
+            className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Radar className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Descoberta ARP &amp; Inventário</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateSection('groups')}
+            className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Grupos de Ativos ({groups.length})</span>
+          </button>
+        </div>
+      )}
+
       {/* Filter & Search Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
         <div className="flex flex-nowrap overflow-x-auto max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
           {(
             [
@@ -197,6 +261,21 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <select
+            aria-label="Filtrar ativos por grupo"
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+          >
+            <option value="todos">Todos os Grupos</option>
+            <option value="none">Sem Grupo</option>
+            {groups.map((g) => (
+              <option key={g.id} value={String(g.id)}>
+                {g.nome}
+              </option>
+            ))}
+          </select>
+
           <div className="relative sm:w-64">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -210,7 +289,7 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filtrar ativo, IP ou setor..."
+              placeholder="Filtrar nome, IP, MAC, grupo ou setor..."
               className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
             />
           </div>
@@ -253,8 +332,10 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Ativo</th>
+                    <th className="py-3 px-4">Grupo</th>
                     <th className="py-3 px-4">Tipo</th>
                     <th className="py-3 px-4">IP / Host</th>
+                    <th className="py-3 px-4">MAC Address</th>
                     <th className="py-3 px-4">Localização</th>
                     <th className="py-3 px-4">Alerta de Falha</th>
                     <th className="py-3 px-4 text-right">Intervalo</th>
@@ -270,9 +351,35 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
                           {asset.monitoring_enabled ? 'Monitoramento ativo' : 'Monitoramento pausado'}
                         </p>
                       </td>
-                      <td className="py-3 px-4 text-slate-700">{assetTypeLabel(asset.asset_type)}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {asset.grupo ? (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border"
+                            style={{
+                              backgroundColor: `${asset.grupo.cor}1a`,
+                              borderColor: `${asset.grupo.cor}55`,
+                              color: asset.grupo.cor,
+                            }}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: asset.grupo.cor }}
+                              aria-hidden="true"
+                            />
+                            <span>{asset.grupo.nome}</span>
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">Sem grupo</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {assetTypeLabel(asset.asset_type)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                         {asset.ip_address}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                        {asset.mac_address || '—'}
                       </td>
                       <td className="py-3 px-4 text-slate-600">{asset.location}</td>
                       <td className="py-3 px-4">
@@ -336,12 +443,38 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
               {filtered.map((asset) => (
                 <div key={asset.id} className="p-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-semibold text-sm text-slate-900">{asset.name}</p>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-sm text-slate-900">{asset.name}</p>
+                        {asset.grupo ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+                            style={{
+                              backgroundColor: `${asset.grupo.cor}1a`,
+                              borderColor: `${asset.grupo.cor}55`,
+                              color: asset.grupo.cor,
+                            }}
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: asset.grupo.cor }}
+                              aria-hidden="true"
+                            />
+                            <span>{asset.grupo.nome}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Sem grupo</span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500">
                         {assetTypeLabel(asset.asset_type)} ·{' '}
                         <span className="font-mono text-slate-700">{asset.ip_address}</span>
                       </p>
+                      {asset.mac_address && (
+                        <p className="text-xs font-mono text-slate-500">
+                          MAC: {asset.mac_address}
+                        </p>
+                      )}
                     </div>
                     <span className="text-xs font-mono text-slate-500 tabular-nums">
                       {asset.check_interval_sec}s
@@ -483,6 +616,41 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
                     placeholder="ex.: Datacenter Rack B1"
                     className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="asset-mac" className="block text-sm font-medium text-slate-700">
+                    MAC Address (opcional)
+                  </label>
+                  <input
+                    id="asset-mac"
+                    type="text"
+                    value={form.mac_address}
+                    onChange={(e) => setForm({ ...form, mac_address: e.target.value })}
+                    placeholder="ex.: AA:BB:CC:DD:EE:FF"
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="asset-group" className="block text-sm font-medium text-slate-700">
+                    Grupo de Ativo
+                  </label>
+                  <select
+                    id="asset-group"
+                    value={form.grupo_id}
+                    onChange={(e) => setForm({ ...form, grupo_id: e.target.value })}
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                  >
+                    <option value="">Sem grupo</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={String(g.id)}>
+                        {g.nome}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

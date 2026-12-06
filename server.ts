@@ -26,6 +26,18 @@ import {
   type RawUserRow,
 } from './src/server/db';
 import {
+  createAssetGroup,
+  deleteAssetGroup,
+  groupExists,
+  listAssetGroups,
+  updateAssetGroup,
+} from './src/server/assetGroupService';
+import {
+  extractAuditContext,
+  listAuditLogs,
+  recordAuditLog,
+} from './src/server/auditService';
+import {
   detectLocalSubnets,
   getLastArpScanResult,
   runArpDiscoveryScan,
@@ -64,6 +76,7 @@ import {
 import { buildPythonLocalScript } from './src/server/pythonAgentTemplate';
 import {
   isValidEmail,
+  normalizeMacAddress,
   validateAssetInput,
   validateUserInput,
 } from './src/utils/validation';
@@ -601,9 +614,74 @@ app.post(
 
 // ---------- NETWORK ASSETS ROUTES ----------
 
-app.get('/api/assets', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-  const rows = db.prepare('SELECT * FROM network_assets ORDER BY id ASC').all() as RawAssetRow[];
-  res.json({ assets: rows.map(mapAssetRow) });
+const NETWORK_ASSET_SELECT_SQL = `
+  SELECT na.*,
+         COALESCE(
+           NULLIF(na.mac_address, ''),
+           (SELECT inv.mac_address FROM inventory_assets inv
+            WHERE inv.network_asset_id = na.id OR inv.ip_address = na.ip_address
+            ORDER BY CASE WHEN inv.network_asset_id = na.id THEN 0 ELSE 1 END
+            LIMIT 1)
+         ) AS resolved_mac_address,
+         g.nome AS grupo_nome,
+         g.cor AS grupo_cor,
+         g.icone AS grupo_icone
+  FROM network_assets na
+  LEFT JOIN grupos_ativos g ON g.id = na.grupo_id
+`;
+
+function queryNetworkAssetById(id: number): RawAssetRow | undefined {
+  return db
+    .prepare(`${NETWORK_ASSET_SELECT_SQL} WHERE na.id = ?`)
+    .get(id) as RawAssetRow | undefined;
+}
+
+function queryNetworkAssets(grupoFilter?: string): RawAssetRow[] {
+  if (grupoFilter === 'sem_grupo' || grupoFilter === 'none') {
+    return db
+      .prepare(`${NETWORK_ASSET_SELECT_SQL} WHERE na.grupo_id IS NULL ORDER BY na.id ASC`)
+      .all() as RawAssetRow[];
+  }
+  if (grupoFilter && grupoFilter !== 'todos') {
+    const id = Number(grupoFilter);
+    if (Number.isInteger(id) && id > 0) {
+      return db
+        .prepare(`${NETWORK_ASSET_SELECT_SQL} WHERE na.grupo_id = ? ORDER BY na.id ASC`)
+        .all(id) as RawAssetRow[];
+    }
+  }
+  return db.prepare(`${NETWORK_ASSET_SELECT_SQL} ORDER BY na.id ASC`).all() as RawAssetRow[];
+}
+
+function parseOptionalMac(raw: unknown): { value: string | null; error?: string } {
+  if (raw === undefined || raw === null) return { value: null };
+  const trimmed = String(raw).trim();
+  if (!trimmed) return { value: null };
+  const normalized = normalizeMacAddress(trimmed);
+  if (!normalized) {
+    return { value: null, error: 'Endereço MAC inválido (formato esperado: AA:BB:CC:DD:EE:FF).' };
+  }
+  return { value: normalized };
+}
+
+function parseOptionalGroupId(raw: unknown): { value: number | null; error?: string } {
+  if (raw === undefined || raw === null || raw === '' || raw === 'sem_grupo') {
+    return { value: null };
+  }
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { value: null, error: 'ID do grupo de ativos inválido.' };
+  }
+  if (!groupExists(id)) {
+    return { value: null, error: 'Grupo de ativos selecionado não encontrado.' };
+  }
+  return { value: id };
+}
+
+app.get('/api/assets', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const grupoFilter = typeof req.query.grupo_id === 'string' ? req.query.grupo_id : undefined;
+  const rows = queryNetworkAssets(grupoFilter);
+  res.json({ assets: rows.map((r) => enrichAssetWithRuntime(mapAssetRow(r))) });
 });
 
 app.post(
@@ -629,21 +707,34 @@ app.post(
       return;
     }
 
+    const parsedGroup = parseOptionalGroupId(body.grupo_id);
+    if (parsedGroup.error) {
+      res.status(400).json({ error: parsedGroup.error });
+      return;
+    }
+
+    const parsedMac = parseOptionalMac(body.mac_address);
+    if (parsedMac.error) {
+      res.status(400).json({ error: parsedMac.error });
+      return;
+    }
+
     const assetType = String(body.asset_type);
 
     const info = db
       .prepare(
         `INSERT INTO network_assets (
-           name, asset_type, ip_address, location, alert_mode, alert_email,
+           name, asset_type, ip_address, mac_address, location, alert_mode, alert_email,
            check_interval_sec, cpu_threshold, temp_threshold, ping_threshold_ms,
            monitoring_enabled, status, last_ping_ms, cpu_usage, memory_usage,
-           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL)`,
+           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at, grupo_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?)`,
       )
       .run(
         String(body.name).trim(),
         assetType,
         String(body.ip_address).trim(),
+        parsedMac.value,
         String(body.location).trim(),
         String(body.alert_mode),
         isValidEmail(String(body.alert_email ?? '')) ? String(body.alert_email).trim() : '',
@@ -651,19 +742,35 @@ app.post(
         Math.min(100, Math.max(30, Math.round(Number(body.cpu_threshold ?? 85)))),
         Math.min(105, Math.max(40, Math.round(Number(body.temp_threshold ?? 75)))),
         Math.min(2000, Math.max(10, Math.round(Number(body.ping_threshold_ms ?? 120)))),
+        parsedGroup.value,
       );
 
     const newId = Number(info.lastInsertRowid);
-    const probed = await probeAssetImmediate(newId, { suppressAlerts: true });
-    if (probed) {
-      res.status(201).json({ asset: probed });
-      return;
-    }
+    await probeAssetImmediate(newId, { suppressAlerts: true });
 
-    const created = db
-      .prepare('SELECT * FROM network_assets WHERE id = ?')
-      .get(newId) as RawAssetRow;
-    res.status(201).json({ asset: enrichAssetWithRuntime(mapAssetRow(created)) });
+    const createdRow = queryNetworkAssetById(newId)!;
+    const createdAsset = enrichAssetWithRuntime(mapAssetRow(createdRow));
+
+    recordAuditLog({
+      context: extractAuditContext(req),
+      entidade: 'Ativo',
+      entidade_id: newId,
+      acao: 'CREATE',
+      dados_anteriores: null,
+      dados_novos: {
+        id: createdAsset.id,
+        nome: createdAsset.name,
+        ip_address: createdAsset.ip_address,
+        mac_address: createdAsset.mac_address ?? null,
+        asset_type: createdAsset.asset_type,
+        localizacao: createdAsset.location,
+        grupo_id: createdAsset.grupo_id ?? null,
+        grupo_nome: createdAsset.grupo?.nome ?? null,
+        monitoring_enabled: createdAsset.monitoring_enabled,
+      },
+    });
+
+    res.status(201).json({ asset: createdAsset });
   },
 );
 
@@ -677,26 +784,25 @@ app.put(
       res.status(400).json({ error: 'ID de ativo inválido.' });
       return;
     }
-    const existing = db.prepare('SELECT * FROM network_assets WHERE id = ?').get(assetId) as
-      | RawAssetRow
-      | undefined;
-    if (!existing) {
+    const existingRow = queryNetworkAssetById(assetId);
+    if (!existingRow) {
       res.status(404).json({ error: 'Ativo de rede não encontrado.' });
       return;
     }
+    const existingAsset = mapAssetRow(existingRow);
 
     const body = req.body ?? {};
     const merged = {
-      name: String(body.name ?? existing.name),
-      asset_type: String(body.asset_type ?? existing.asset_type),
-      ip_address: String(body.ip_address ?? existing.ip_address),
-      location: String(body.location ?? existing.location),
-      alert_mode: String(body.alert_mode ?? existing.alert_mode),
-      alert_email: String(body.alert_email ?? existing.alert_email),
-      check_interval_sec: Number(body.check_interval_sec ?? existing.check_interval_sec),
-      cpu_threshold: Number(body.cpu_threshold ?? existing.cpu_threshold),
-      temp_threshold: Number(body.temp_threshold ?? existing.temp_threshold),
-      ping_threshold_ms: Number(body.ping_threshold_ms ?? existing.ping_threshold_ms),
+      name: String(body.name ?? existingRow.name),
+      asset_type: String(body.asset_type ?? existingRow.asset_type),
+      ip_address: String(body.ip_address ?? existingRow.ip_address),
+      location: String(body.location ?? existingRow.location),
+      alert_mode: String(body.alert_mode ?? existingRow.alert_mode),
+      alert_email: String(body.alert_email ?? existingRow.alert_email),
+      check_interval_sec: Number(body.check_interval_sec ?? existingRow.check_interval_sec),
+      cpu_threshold: Number(body.cpu_threshold ?? existingRow.cpu_threshold),
+      temp_threshold: Number(body.temp_threshold ?? existingRow.temp_threshold),
+      ping_threshold_ms: Number(body.ping_threshold_ms ?? existingRow.ping_threshold_ms),
     };
 
     const err = validateAssetInput(merged);
@@ -705,21 +811,41 @@ app.put(
       return;
     }
 
+    let nextGrupoId = existingRow.grupo_id ?? null;
+    if (body.grupo_id !== undefined) {
+      const parsedGroup = parseOptionalGroupId(body.grupo_id);
+      if (parsedGroup.error) {
+        res.status(400).json({ error: parsedGroup.error });
+        return;
+      }
+      nextGrupoId = parsedGroup.value;
+    }
+
+    let nextMac = existingRow.mac_address ?? existingRow.resolved_mac_address ?? null;
+    if (body.mac_address !== undefined) {
+      const parsedMac = parseOptionalMac(body.mac_address);
+      if (parsedMac.error) {
+        res.status(400).json({ error: parsedMac.error });
+        return;
+      }
+      nextMac = parsedMac.value;
+    }
+
     const nextMonitoring =
       typeof body.monitoring_enabled === 'boolean'
         ? body.monitoring_enabled
           ? 1
           : 0
-        : existing.monitoring_enabled;
+        : existingRow.monitoring_enabled;
 
     const isPeripheral = merged.asset_type === 'periferico';
-    const ipChanged = merged.ip_address.trim() !== existing.ip_address.trim();
+    const ipChanged = merged.ip_address.trim() !== existingRow.ip_address.trim();
 
     db.prepare(
       `UPDATE network_assets
-       SET name = ?, asset_type = ?, ip_address = ?, location = ?, alert_mode = ?,
+       SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, alert_mode = ?,
            alert_email = ?, check_interval_sec = ?, cpu_threshold = ?, temp_threshold = ?,
-           ping_threshold_ms = ?, monitoring_enabled = ?,
+           ping_threshold_ms = ?, monitoring_enabled = ?, grupo_id = ?,
            cpu_usage = CASE WHEN ? = 1 THEN NULL ELSE cpu_usage END,
            memory_usage = CASE WHEN ? = 1 THEN NULL ELSE memory_usage END,
            temperature_c = CASE WHEN ? = 1 THEN NULL ELSE temperature_c END,
@@ -730,6 +856,7 @@ app.put(
       merged.name.trim(),
       merged.asset_type,
       merged.ip_address.trim(),
+      nextMac,
       merged.location.trim(),
       merged.alert_mode,
       isValidEmail(merged.alert_email) ? merged.alert_email.trim() : '',
@@ -738,6 +865,7 @@ app.put(
       Math.min(105, Math.max(40, Math.round(merged.temp_threshold))),
       Math.min(2000, Math.max(10, Math.round(merged.ping_threshold_ms))),
       nextMonitoring,
+      nextGrupoId,
       isPeripheral ? 1 : 0,
       isPeripheral ? 1 : 0,
       isPeripheral ? 1 : 0,
@@ -746,19 +874,61 @@ app.put(
       assetId,
     );
 
+    // Sincroniza nome, IP, localização, grupo e status de monitoramento caso exista vínculo em inventory_assets
+    db.prepare(
+      `UPDATE inventory_assets
+       SET nome = ?, ip_address = ?, localizacao = ?, asset_type = ?, grupo_id = ?,
+           status_monitoramento = ?, updated_at = ?
+       WHERE network_asset_id = ?`,
+    ).run(
+      merged.name.trim(),
+      merged.ip_address.trim(),
+      merged.location.trim(),
+      merged.asset_type,
+      nextGrupoId,
+      nextMonitoring,
+      new Date().toISOString(),
+      assetId,
+    );
+
     if (ipChanged) {
       clearAssetRuntime(assetId);
-      const probed = await probeAssetImmediate(assetId, { suppressAlerts: true });
-      if (probed) {
-        res.json({ asset: probed });
-        return;
-      }
+      await probeAssetImmediate(assetId, { suppressAlerts: true });
     }
 
-    const updated = db
-      .prepare('SELECT * FROM network_assets WHERE id = ?')
-      .get(assetId) as RawAssetRow;
-    res.json({ asset: enrichAssetWithRuntime(mapAssetRow(updated)) });
+    const updatedRow = queryNetworkAssetById(assetId)!;
+    const updatedAsset = enrichAssetWithRuntime(mapAssetRow(updatedRow));
+
+    recordAuditLog({
+      context: extractAuditContext(req),
+      entidade: 'Ativo',
+      entidade_id: assetId,
+      acao: 'UPDATE',
+      dados_anteriores: {
+        id: existingAsset.id,
+        nome: existingAsset.name,
+        ip_address: existingAsset.ip_address,
+        mac_address: existingAsset.mac_address ?? null,
+        asset_type: existingAsset.asset_type,
+        localizacao: existingAsset.location,
+        grupo_id: existingAsset.grupo_id ?? null,
+        grupo_nome: existingAsset.grupo?.nome ?? null,
+        monitoring_enabled: existingAsset.monitoring_enabled,
+      },
+      dados_novos: {
+        id: updatedAsset.id,
+        nome: updatedAsset.name,
+        ip_address: updatedAsset.ip_address,
+        mac_address: updatedAsset.mac_address ?? null,
+        asset_type: updatedAsset.asset_type,
+        localizacao: updatedAsset.location,
+        grupo_id: updatedAsset.grupo_id ?? null,
+        grupo_nome: updatedAsset.grupo?.nome ?? null,
+        monitoring_enabled: updatedAsset.monitoring_enabled,
+      },
+    });
+
+    res.json({ asset: updatedAsset });
   },
 );
 
@@ -772,20 +942,41 @@ app.delete(
       res.status(400).json({ error: 'ID de ativo inválido.' });
       return;
     }
-    const info = db.prepare('DELETE FROM network_assets WHERE id = ?').run(assetId);
-    if (info.changes === 0) {
+    const existingRow = queryNetworkAssetById(assetId);
+    if (!existingRow) {
       res.status(404).json({ error: 'Ativo de rede não encontrado.' });
       return;
     }
+    const existingAsset = mapAssetRow(existingRow);
+
+    db.prepare('DELETE FROM network_assets WHERE id = ?').run(assetId);
     clearAssetRuntime(assetId);
+
+    recordAuditLog({
+      context: extractAuditContext(req),
+      entidade: 'Ativo',
+      entidade_id: assetId,
+      acao: 'DELETE',
+      dados_anteriores: {
+        id: existingAsset.id,
+        nome: existingAsset.name,
+        ip_address: existingAsset.ip_address,
+        asset_type: existingAsset.asset_type,
+        localizacao: existingAsset.location,
+        grupo_id: existingAsset.grupo_id ?? null,
+        grupo_nome: existingAsset.grupo?.nome ?? null,
+      },
+      dados_novos: null,
+    });
+
     res.json({ deleted: true });
   },
 );
 
 // ---------- MONITORING & TELEMETRY ROUTES ----------
 
-function buildMonitoringSnapshot() {
-  const rows = db.prepare('SELECT * FROM network_assets ORDER BY id ASC').all() as RawAssetRow[];
+function buildMonitoringSnapshot(grupoFilter?: string) {
+  const rows = queryNetworkAssets(grupoFilter);
   const assets = rows.map((r) => enrichAssetWithRuntime(mapAssetRow(r)));
   const summary = {
     total: assets.length,
@@ -806,8 +997,9 @@ function buildMonitoringSnapshot() {
   };
 }
 
-app.get('/api/monitoring/snapshot', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-  res.json(buildMonitoringSnapshot());
+app.get('/api/monitoring/snapshot', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const grupoFilter = typeof req.query.grupo_id === 'string' ? req.query.grupo_id : undefined;
+  res.json(buildMonitoringSnapshot(grupoFilter));
 });
 
 app.post(
@@ -1176,8 +1368,9 @@ app.post(
   },
 );
 
-app.get('/api/inventory', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-  res.json({ assets: listInventoryAssets() });
+app.get('/api/inventory', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const grupoFilter = typeof req.query.grupo_id === 'string' ? req.query.grupo_id : undefined;
+  res.json({ assets: listInventoryAssets(grupoFilter) });
 });
 
 app.post(
@@ -1186,17 +1379,21 @@ app.post(
   requireRoles('admin', 'operador'),
   async (req: AuthenticatedRequest, res: Response) => {
     const body = req.body ?? {};
-    const result = await createInventoryAsset({
-      nome: String(body.nome ?? ''),
-      ip_address: String(body.ip_address ?? ''),
-      mac_address: String(body.mac_address ?? ''),
-      fabricante: String(body.fabricante ?? ''),
-      modelo: body.modelo !== undefined ? String(body.modelo) : '',
-      localizacao: String(body.localizacao ?? ''),
-      firmware: body.firmware !== undefined && body.firmware !== null ? String(body.firmware) : null,
-      asset_type: body.asset_type,
-      status_monitoramento: body.status_monitoramento !== false,
-    });
+    const result = await createInventoryAsset(
+      {
+        nome: String(body.nome ?? ''),
+        ip_address: String(body.ip_address ?? ''),
+        mac_address: String(body.mac_address ?? ''),
+        fabricante: String(body.fabricante ?? ''),
+        modelo: body.modelo !== undefined ? String(body.modelo) : '',
+        localizacao: String(body.localizacao ?? ''),
+        firmware: body.firmware !== undefined && body.firmware !== null ? String(body.firmware) : null,
+        asset_type: body.asset_type,
+        status_monitoramento: body.status_monitoramento !== false,
+        grupo_id: body.grupo_id !== undefined ? body.grupo_id : null,
+      },
+      extractAuditContext(req),
+    );
     if (result.error) {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
@@ -1216,23 +1413,28 @@ app.put(
       return;
     }
     const body = req.body ?? {};
-    const result = await updateInventoryAsset(id, {
-      nome: body.nome !== undefined ? String(body.nome) : undefined,
-      ip_address: body.ip_address !== undefined ? String(body.ip_address) : undefined,
-      mac_address: body.mac_address !== undefined ? String(body.mac_address) : undefined,
-      fabricante: body.fabricante !== undefined ? String(body.fabricante) : undefined,
-      modelo: body.modelo !== undefined ? String(body.modelo) : undefined,
-      localizacao: body.localizacao !== undefined ? String(body.localizacao) : undefined,
-      firmware:
-        body.firmware !== undefined
-          ? body.firmware === null
-            ? null
-            : String(body.firmware)
-          : undefined,
-      asset_type: body.asset_type,
-      status_monitoramento:
-        body.status_monitoramento !== undefined ? Boolean(body.status_monitoramento) : undefined,
-    });
+    const result = await updateInventoryAsset(
+      id,
+      {
+        nome: body.nome !== undefined ? String(body.nome) : undefined,
+        ip_address: body.ip_address !== undefined ? String(body.ip_address) : undefined,
+        mac_address: body.mac_address !== undefined ? String(body.mac_address) : undefined,
+        fabricante: body.fabricante !== undefined ? String(body.fabricante) : undefined,
+        modelo: body.modelo !== undefined ? String(body.modelo) : undefined,
+        localizacao: body.localizacao !== undefined ? String(body.localizacao) : undefined,
+        firmware:
+          body.firmware !== undefined
+            ? body.firmware === null
+              ? null
+              : String(body.firmware)
+            : undefined,
+        asset_type: body.asset_type,
+        status_monitoramento:
+          body.status_monitoramento !== undefined ? Boolean(body.status_monitoramento) : undefined,
+        grupo_id: body.grupo_id !== undefined ? body.grupo_id : undefined,
+      },
+      extractAuditContext(req),
+    );
     if (result.error) {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
@@ -1252,7 +1454,7 @@ app.delete(
       return;
     }
     const removeMonitoring = String(req.query.removeMonitoring ?? '') === 'true';
-    const result = deleteInventoryAsset(id, removeMonitoring);
+    const result = deleteInventoryAsset(id, removeMonitoring, extractAuditContext(req));
     if (!result.deleted) {
       res.status(result.status ?? 404).json({ error: result.error ?? 'Ativo não encontrado.' });
       return;
@@ -1260,6 +1462,98 @@ app.delete(
     res.json({ deleted: true });
   },
 );
+
+// ---------- ASSET GROUPS ROUTES ----------
+
+app.get('/api/groups', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ groups: listAssetGroups() });
+});
+
+app.post(
+  '/api/groups',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body ?? {};
+    const result = createAssetGroup(
+      {
+        nome: String(body.nome ?? ''),
+        descricao: body.descricao !== undefined ? String(body.descricao) : '',
+        cor: body.cor !== undefined ? String(body.cor) : '#0284c7',
+        icone: body.icone !== undefined ? String(body.icone) : 'layers',
+      },
+      extractAuditContext(req),
+    );
+    if (result.error) {
+      res.status(result.status ?? 400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ group: result.group });
+  },
+);
+
+app.put(
+  '/api/groups/:id',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID do grupo inválido.' });
+      return;
+    }
+    const body = req.body ?? {};
+    const result = updateAssetGroup(
+      id,
+      {
+        nome: body.nome !== undefined ? String(body.nome) : undefined,
+        descricao: body.descricao !== undefined ? String(body.descricao) : undefined,
+        cor: body.cor !== undefined ? String(body.cor) : undefined,
+        icone: body.icone !== undefined ? String(body.icone) : undefined,
+      },
+      extractAuditContext(req),
+    );
+    if (result.error) {
+      res.status(result.status ?? 400).json({ error: result.error });
+      return;
+    }
+    res.json({ group: result.group });
+  },
+);
+
+app.delete(
+  '/api/groups/:id',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID do grupo inválido.' });
+      return;
+    }
+    const result = deleteAssetGroup(id, extractAuditContext(req));
+    if (!result.deleted) {
+      res.status(result.status ?? 404).json({ error: result.error ?? 'Grupo não encontrado.' });
+      return;
+    }
+    res.json({ deleted: true });
+  },
+);
+
+// ---------- AUDIT LOGS ROUTE (SOMENTE LEITURA / IMUTÁVEL) ----------
+
+app.get('/api/audit', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const result = listAuditLogs({
+    entidade: typeof req.query.entidade === 'string' ? req.query.entidade : undefined,
+    acao: typeof req.query.acao === 'string' ? req.query.acao : undefined,
+    startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+    endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    page: req.query.page ? Number(req.query.page) : 1,
+    pageSize: req.query.pageSize ? Number(req.query.pageSize) : 25,
+  });
+  res.json(result);
+});
 
 // ---------- VITE / STATIC FRONTEND ----------
 

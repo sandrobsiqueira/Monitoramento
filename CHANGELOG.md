@@ -2,6 +2,23 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.2] - 2026-12-06
+
+### Adicionado
+- **Gestão de Grupos de Ativos de Rede:**
+  - Nova tabela `grupos_ativos` e migração não-destrutiva da coluna `grupo_id` (`ON DELETE SET NULL`) em `inventory_assets` e `network_assets`.
+  - Nova tela **Grupos de Ativos** no menu lateral com criação, edição, exclusão, contagem de ativos vinculados e cor personalizada da badge.
+  - Seleção de grupo nos modais de Descoberta ARP, Inventário e Cadastro de Ativos, exibição com badge colorida e filtro dinâmico por grupo em **Monitoramento**, **Inventário** e **Ativos**.
+  - Coluna **Grupo** adicionada aos relatórios exportados em **CSV**, **Excel (`.xlsx`)** e **PDF**.
+- **Registro de Auditoria Imutável em Banco de Dados:**
+  - Nova tabela `auditoria_logs` (somente inserção e leitura) gravando automaticamente operações `CREATE`, `UPDATE` (com `dados_anteriores` e `dados_novos`) e `DELETE` em `GrupoAtivo` e `Ativo`, incluindo usuário e IP de origem.
+  - Novo endpoint somente leitura `GET /api/audit` com paginação e filtros por entidade, ação, período de data e busca.
+  - Nova aba **Auditoria** em **Logs e Banco** com resumo das alterações e expansão do Antes/Depois.
+- **Rodapé global discreto:** exibindo `© 2026 Desenvolvido por Sandro B. Siqueira` e versão dinâmica do sistema em todas as telas internas (compatível com temas Claro e Escuro).
+
+### Melhorado
+- **Seção Ativos:** abertura padrão direta na aba **Cadastro de Ativo de Rede**, exibição das colunas **Grupo** e **MAC Address** (desktop e mobile), campo opcional de MAC no modal e suporte ao parâmetro `grupo_id=none` / `sem_grupo` na API.
+
 ## [1.1.1] - 2026-12-06
 
 ### Adicionado

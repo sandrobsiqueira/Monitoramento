@@ -11,6 +11,7 @@ import type {
   LocalSubnetOption,
 } from '../types/models';
 import { isValidCidrSubnet, normalizeMacAddress } from '../utils/validation';
+import { recordAuditLog } from './auditService';
 import { db, mapInventoryRow, type RawInventoryRow } from './db';
 import { resolveVendorFromMac, suggestAssetType } from './ouiLookup';
 
@@ -597,11 +598,37 @@ export async function runArpDiscoveryScan(subnetInput?: string): Promise<ArpScan
         );
       }
 
+      if (ipChanged) {
+        recordAuditLog({
+          context: { usuario_nome: 'sistema (ARP Scan)' },
+          entidade: 'Ativo',
+          entidade_id: existingRow.id,
+          acao: 'UPDATE',
+          dados_anteriores: {
+            nome: existingRow.nome,
+            ip_address: existingRow.ip_address,
+            mac_address: existingRow.mac_address,
+          },
+          dados_novos: {
+            nome: existingRow.nome,
+            ip_address: entry.ip_address,
+            mac_address: existingRow.mac_address,
+            motivo: 'Conciliação automática de IP via DHCP (ARP Scan)',
+          },
+        });
+      }
+
       const updatedRow = db
         .prepare(
-          `SELECT inv.*, na.status AS monitoring_status, na.last_ping_ms AS last_ping_ms
+          `SELECT inv.*,
+                  na.status AS monitoring_status,
+                  na.last_ping_ms AS last_ping_ms,
+                  g.nome AS grupo_nome,
+                  g.cor AS grupo_cor,
+                  g.icone AS grupo_icone
            FROM inventory_assets inv
            LEFT JOIN network_assets na ON na.id = inv.network_asset_id
+           LEFT JOIN grupos_ativos g ON g.id = inv.grupo_id
            WHERE inv.id = ?`,
         )
         .get(existingRow.id) as RawInventoryRow;

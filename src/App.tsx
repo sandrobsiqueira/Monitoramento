@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, UserPlus } from 'lucide-react';
 import type {
+  AssetGroup,
   AuthSessionResponse,
   MonitoringSnapshotResponse,
   NetworkAsset,
@@ -12,6 +13,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { AppShell, type AppSection } from './components/AppShell';
 import { MonitoringView } from './components/MonitoringView';
 import { DiscoveryInventoryView } from './components/DiscoveryInventoryView';
+import { AssetGroupsView } from './components/AssetGroupsView';
 import { AssetDetailDrawer } from './components/AssetDetailDrawer';
 import { AssetsView } from './components/AssetsView';
 import { UsersView } from './components/UsersView';
@@ -27,12 +29,14 @@ export default function App() {
 
   const [section, setSection] = useState<AppSection>('monitoring');
   const [snapshot, setSnapshot] = useState<MonitoringSnapshotResponse | null>(null);
+  const [groups, setGroups] = useState<AssetGroup[]>([]);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
 
   // Trigger counters to open create modals from the contextual top bar button
   const [assetCreateSignal, setAssetCreateSignal] = useState(0);
   const [inventoryCreateSignal, setInventoryCreateSignal] = useState(0);
+  const [groupCreateSignal, setGroupCreateSignal] = useState(0);
   const [userCreateSignal, setUserCreateSignal] = useState(0);
 
   const loadAuthStatus = useCallback(async () => {
@@ -63,15 +67,25 @@ export default function App() {
     }
   }, []);
 
+  const fetchGroups = useCallback(async () => {
+    try {
+      const res = await api.listGroups();
+      setGroups(res.groups);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
   useEffect(() => {
     if (!user) return;
     setSnapshotLoading(true);
     void fetchSnapshot();
+    void fetchGroups();
     const timer = setInterval(() => {
       void fetchSnapshot();
     }, 3000);
     return () => clearInterval(timer);
-  }, [user, fetchSnapshot]);
+  }, [user, fetchSnapshot, fetchGroups]);
 
   function handleAuthenticated(session: AuthSessionResponse) {
     setApiToken(session.token);
@@ -146,6 +160,17 @@ export default function App() {
         <span>Novo no Inventário</span>
       </button>
     );
+  } else if (section === 'groups' && canManageAssets(user.role)) {
+    primaryAction = (
+      <button
+        type="button"
+        onClick={() => setGroupCreateSignal((n) => n + 1)}
+        className="min-h-[38px] px-3.5 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+      >
+        <Plus className="w-4 h-4" aria-hidden="true" />
+        <span>Novo Grupo</span>
+      </button>
+    );
   } else if (section === 'assets' && canManageAssets(user.role)) {
     primaryAction = (
       <button
@@ -184,6 +209,7 @@ export default function App() {
       {section === 'monitoring' && (
         <MonitoringView
           snapshot={snapshot}
+          groups={groups}
           loading={snapshotLoading}
           userRole={user.role}
           onRefresh={async () => {
@@ -214,15 +240,34 @@ export default function App() {
       {section === 'inventory' && (
         <DiscoveryInventoryView
           userRole={user.role}
-          onMonitoringRefresh={fetchSnapshot}
+          onMonitoringRefresh={async () => {
+            await fetchSnapshot();
+            await fetchGroups();
+          }}
           createSignal={inventoryCreateSignal}
+        />
+      )}
+
+      {section === 'groups' && (
+        <AssetGroupsView
+          userRole={user.role}
+          createSignal={groupCreateSignal}
+          onGroupsChanged={async () => {
+            await fetchGroups();
+            await fetchSnapshot();
+          }}
         />
       )}
 
       {section === 'assets' && canManageAssets(user.role) && (
         <AssetsView
           assets={snapshot?.assets ?? []}
-          onRefresh={fetchSnapshot}
+          groups={groups}
+          onRefresh={async () => {
+            await fetchSnapshot();
+            await fetchGroups();
+          }}
+          onNavigateSection={handleSelectSection}
           createSignal={assetCreateSignal}
         />
       )}

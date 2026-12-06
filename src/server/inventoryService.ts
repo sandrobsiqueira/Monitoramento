@@ -1,28 +1,79 @@
 import type { AssetType, InventoryAsset, InventoryAssetPayload } from '../types/models';
 import { normalizeMacAddress, validateInventoryInput } from '../utils/validation';
+import { groupExists } from './assetGroupService';
+import { recordAuditLog, type AuditContext } from './auditService';
 import { db, mapInventoryRow, type RawAssetRow, type RawInventoryRow } from './db';
 import { clearAssetRuntime, probeAssetImmediate } from './monitorEngine';
 
+const INVENTORY_SELECT_SQL = `
+  SELECT inv.*,
+         na.status AS monitoring_status,
+         na.last_ping_ms AS last_ping_ms,
+         g.nome AS grupo_nome,
+         g.cor AS grupo_cor,
+         g.icone AS grupo_icone
+  FROM inventory_assets inv
+  LEFT JOIN network_assets na ON na.id = inv.network_asset_id
+  LEFT JOIN grupos_ativos g ON g.id = inv.grupo_id
+`;
+
 function queryInventoryById(id: number): InventoryAsset | null {
   const row = db
-    .prepare(
-      `SELECT inv.*, na.status AS monitoring_status, na.last_ping_ms AS last_ping_ms
-       FROM inventory_assets inv
-       LEFT JOIN network_assets na ON na.id = inv.network_asset_id
-       WHERE inv.id = ?`,
-    )
+    .prepare(`${INVENTORY_SELECT_SQL} WHERE inv.id = ?`)
     .get(id) as RawInventoryRow | undefined;
   return row ? mapInventoryRow(row) : null;
 }
 
-export function listInventoryAssets(): InventoryAsset[] {
+function buildAuditSnapshot(asset: InventoryAsset): Record<string, unknown> {
+  return {
+    id: asset.id,
+    nome: asset.nome,
+    ip_address: asset.ip_address,
+    mac_address: asset.mac_address,
+    fabricante: asset.fabricante,
+    modelo: asset.modelo,
+    localizacao: asset.localizacao,
+    firmware: asset.firmware,
+    asset_type: asset.asset_type,
+    grupo_id: asset.grupo_id,
+    grupo_nome: asset.grupo?.nome ?? null,
+    status_monitoramento: asset.status_monitoramento,
+    network_asset_id: asset.network_asset_id,
+  };
+}
+
+function parseGroupIdInput(raw: unknown): { value: number | null; error?: string } {
+  if (raw === undefined || raw === null || raw === '' || raw === 'sem_grupo') {
+    return { value: null };
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num <= 0) {
+    return { value: null, error: 'ID do grupo de ativos inválido.' };
+  }
+  if (!groupExists(num)) {
+    return { value: null, error: 'O grupo de ativos selecionado não existe.' };
+  }
+  return { value: num };
+}
+
+export function listInventoryAssets(grupoFilter?: string): InventoryAsset[] {
+  if (grupoFilter === 'sem_grupo' || grupoFilter === 'none') {
+    const rows = db
+      .prepare(`${INVENTORY_SELECT_SQL} WHERE inv.grupo_id IS NULL ORDER BY inv.id DESC`)
+      .all() as RawInventoryRow[];
+    return rows.map(mapInventoryRow);
+  }
+  if (grupoFilter && grupoFilter !== 'todos') {
+    const id = Number(grupoFilter);
+    if (Number.isInteger(id) && id > 0) {
+      const rows = db
+        .prepare(`${INVENTORY_SELECT_SQL} WHERE inv.grupo_id = ? ORDER BY inv.id DESC`)
+        .all(id) as RawInventoryRow[];
+      return rows.map(mapInventoryRow);
+    }
+  }
   const rows = db
-    .prepare(
-      `SELECT inv.*, na.status AS monitoring_status, na.last_ping_ms AS last_ping_ms
-       FROM inventory_assets inv
-       LEFT JOIN network_assets na ON na.id = inv.network_asset_id
-       ORDER BY inv.id DESC`,
-    )
+    .prepare(`${INVENTORY_SELECT_SQL} ORDER BY inv.id DESC`)
     .all() as RawInventoryRow[];
   return rows.map(mapInventoryRow);
 }
@@ -31,8 +82,10 @@ async function syncMonitoringRecord(params: {
   existingNetworkAssetId: number | null;
   nome: string;
   ip_address: string;
+  mac_address: string;
   localizacao: string;
   asset_type: AssetType;
+  grupo_id: number | null;
   status_monitoramento: boolean;
 }): Promise<number | null> {
   const existingRow = params.existingNetworkAssetId
@@ -46,13 +99,15 @@ async function syncMonitoringRecord(params: {
       const ipChanged = existingRow.ip_address !== params.ip_address;
       db.prepare(
         `UPDATE network_assets
-         SET name = ?, asset_type = ?, ip_address = ?, location = ?, monitoring_enabled = 1
+         SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, grupo_id = ?, monitoring_enabled = 1
          WHERE id = ?`,
       ).run(
         params.nome,
         params.asset_type,
         params.ip_address,
+        params.mac_address,
         params.localizacao,
+        params.grupo_id,
         existingRow.id,
       );
       if (ipChanged) {
@@ -62,7 +117,6 @@ async function syncMonitoringRecord(params: {
       return existingRow.id;
     }
 
-    // Verifica se já existe um ativo de monitoramento com o mesmo IP para evitar duplicação
     const sameIpRow = db
       .prepare('SELECT * FROM network_assets WHERE ip_address = ? LIMIT 1')
       .get(params.ip_address) as RawAssetRow | undefined;
@@ -70,41 +124,55 @@ async function syncMonitoringRecord(params: {
     if (sameIpRow) {
       db.prepare(
         `UPDATE network_assets
-         SET name = ?, asset_type = ?, location = ?, monitoring_enabled = 1
+         SET name = ?, asset_type = ?, mac_address = ?, location = ?, grupo_id = ?, monitoring_enabled = 1
          WHERE id = ?`,
-      ).run(params.nome, params.asset_type, params.localizacao, sameIpRow.id);
+      ).run(
+        params.nome,
+        params.asset_type,
+        params.mac_address,
+        params.localizacao,
+        params.grupo_id,
+        sameIpRow.id,
+      );
       await probeAssetImmediate(sameIpRow.id, { suppressAlerts: true });
       return sameIpRow.id;
     }
 
-    // Cria novo registro na tabela de monitoramento existente e dispara a primeira verificação real
     const info = db
       .prepare(
         `INSERT INTO network_assets (
-           name, asset_type, ip_address, location, alert_mode, alert_email,
+           name, asset_type, ip_address, mac_address, location, alert_mode, alert_email,
            check_interval_sec, cpu_threshold, temp_threshold, ping_threshold_ms,
            monitoring_enabled, status, last_ping_ms, cpu_usage, memory_usage,
-           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at
-         ) VALUES (?, ?, ?, ?, 'tela', '', 5, 85, 75, 120, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL)`,
+           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at, grupo_id
+         ) VALUES (?, ?, ?, ?, ?, 'tela', '', 5, 85, 75, 120, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?)`,
       )
-      .run(params.nome, params.asset_type, params.ip_address, params.localizacao);
+      .run(
+        params.nome,
+        params.asset_type,
+        params.ip_address,
+        params.mac_address,
+        params.localizacao,
+        params.grupo_id,
+      );
 
     const newMonitoringId = Number(info.lastInsertRowid);
     await probeAssetImmediate(newMonitoringId, { suppressAlerts: true });
     return newMonitoringId;
   }
 
-  // Monitoramento desativado: mantém vínculo mas pausa coleta contínua se já existia
   if (existingRow) {
     db.prepare(
       `UPDATE network_assets
-       SET name = ?, asset_type = ?, ip_address = ?, location = ?, monitoring_enabled = 0
+       SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, grupo_id = ?, monitoring_enabled = 0
        WHERE id = ?`,
     ).run(
       params.nome,
       params.asset_type,
       params.ip_address,
+      params.mac_address,
       params.localizacao,
+      params.grupo_id,
       existingRow.id,
     );
     return existingRow.id;
@@ -115,6 +183,7 @@ async function syncMonitoringRecord(params: {
 
 export async function createInventoryAsset(
   payload: InventoryAssetPayload,
+  auditContext?: AuditContext,
 ): Promise<{ asset?: InventoryAsset; error?: string; status?: number }> {
   const err = validateInventoryInput({
     nome: payload.nome,
@@ -125,6 +194,9 @@ export async function createInventoryAsset(
     asset_type: payload.asset_type,
   });
   if (err) return { error: err, status: 400 };
+
+  const parsedGroup = parseGroupIdInput(payload.grupo_id);
+  if (parsedGroup.error) return { error: parsedGroup.error, status: 400 };
 
   const normalizedMac = normalizeMacAddress(payload.mac_address)!;
   const dup = db
@@ -151,8 +223,10 @@ export async function createInventoryAsset(
     existingNetworkAssetId: null,
     nome,
     ip_address: ipAddress,
+    mac_address: normalizedMac,
     localizacao,
     asset_type: assetType,
+    grupo_id: parsedGroup.value,
     status_monitoramento: statusMonitoramento,
   });
 
@@ -160,8 +234,8 @@ export async function createInventoryAsset(
     .prepare(
       `INSERT INTO inventory_assets (
          nome, ip_address, mac_address, fabricante, modelo, localizacao, firmware,
-         asset_type, status_monitoramento, ultima_verificacao, network_asset_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         asset_type, status_monitoramento, ultima_verificacao, network_asset_id, grupo_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       nome,
@@ -175,23 +249,40 @@ export async function createInventoryAsset(
       statusMonitoramento ? 1 : 0,
       nowIso,
       networkAssetId,
+      parsedGroup.value,
       nowIso,
       nowIso,
     );
 
-  const created = queryInventoryById(Number(info.lastInsertRowid));
-  return { asset: created ?? undefined, status: 201 };
+  const created = queryInventoryById(Number(info.lastInsertRowid))!;
+
+  recordAuditLog({
+    context: auditContext,
+    entidade: 'Ativo',
+    entidade_id: created.id,
+    acao: 'CREATE',
+    dados_anteriores: null,
+    dados_novos: buildAuditSnapshot(created),
+  });
+
+  return { asset: created, status: 201 };
 }
 
 export async function updateInventoryAsset(
   id: number,
   payload: Partial<InventoryAssetPayload>,
+  auditContext?: AuditContext,
 ): Promise<{ asset?: InventoryAsset; error?: string; status?: number }> {
-  const existing = db
-    .prepare('SELECT * FROM inventory_assets WHERE id = ?')
-    .get(id) as RawInventoryRow | undefined;
+  const existing = queryInventoryById(id);
   if (!existing) {
     return { error: 'Ativo de inventário não encontrado.', status: 404 };
+  }
+
+  let nextGrupoId = existing.grupo_id;
+  if (payload.grupo_id !== undefined) {
+    const parsedGroup = parseGroupIdInput(payload.grupo_id);
+    if (parsedGroup.error) return { error: parsedGroup.error, status: 400 };
+    nextGrupoId = parsedGroup.value;
   }
 
   const merged = {
@@ -213,7 +304,7 @@ export async function updateInventoryAsset(
     status_monitoramento:
       payload.status_monitoramento !== undefined
         ? Boolean(payload.status_monitoramento)
-        : Boolean(existing.status_monitoramento),
+        : existing.status_monitoramento,
   };
 
   const err = validateInventoryInput(merged);
@@ -235,8 +326,10 @@ export async function updateInventoryAsset(
     existingNetworkAssetId: existing.network_asset_id,
     nome: merged.nome.trim(),
     ip_address: merged.ip_address.trim(),
+    mac_address: normalizedMac,
     localizacao: merged.localizacao.trim(),
     asset_type: merged.asset_type,
+    grupo_id: nextGrupoId,
     status_monitoramento: merged.status_monitoramento,
   });
 
@@ -252,6 +345,7 @@ export async function updateInventoryAsset(
          asset_type = ?,
          status_monitoramento = ?,
          network_asset_id = ?,
+         grupo_id = ?,
          updated_at = ?
      WHERE id = ?`,
   ).run(
@@ -265,21 +359,31 @@ export async function updateInventoryAsset(
     merged.asset_type,
     merged.status_monitoramento ? 1 : 0,
     networkAssetId,
+    nextGrupoId,
     nowIso,
     id,
   );
 
-  const updated = queryInventoryById(id);
-  return { asset: updated ?? undefined, status: 200 };
+  const updated = queryInventoryById(id)!;
+
+  recordAuditLog({
+    context: auditContext,
+    entidade: 'Ativo',
+    entidade_id: id,
+    acao: 'UPDATE',
+    dados_anteriores: buildAuditSnapshot(existing),
+    dados_novos: buildAuditSnapshot(updated),
+  });
+
+  return { asset: updated, status: 200 };
 }
 
 export function deleteInventoryAsset(
   id: number,
   removeFromMonitoring = false,
+  auditContext?: AuditContext,
 ): { deleted: boolean; error?: string; status?: number } {
-  const existing = db
-    .prepare('SELECT * FROM inventory_assets WHERE id = ?')
-    .get(id) as RawInventoryRow | undefined;
+  const existing = queryInventoryById(id);
   if (!existing) {
     return { deleted: false, error: 'Ativo de inventário não encontrado.', status: 404 };
   }
@@ -290,6 +394,15 @@ export function deleteInventoryAsset(
     db.prepare('DELETE FROM network_assets WHERE id = ?').run(existing.network_asset_id);
     clearAssetRuntime(existing.network_asset_id);
   }
+
+  recordAuditLog({
+    context: auditContext,
+    entidade: 'Ativo',
+    entidade_id: id,
+    acao: 'DELETE',
+    dados_anteriores: buildAuditSnapshot(existing),
+    dados_novos: null,
+  });
 
   return { deleted: true, status: 200 };
 }

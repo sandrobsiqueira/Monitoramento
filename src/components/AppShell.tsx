@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Activity,
   Database,
+  Layers,
   LogOut,
   Menu,
   Moon,
@@ -15,8 +16,12 @@ import {
 import type { UserRecord } from '../types/models';
 import type { ThemeMode } from '../hooks/useTheme';
 import { canManageAssets, canManageUsers, roleLabel } from '../utils/validation';
+import pkg from '../../package.json';
 
-export type AppSection = 'monitoring' | 'inventory' | 'assets' | 'users' | 'logs';
+const APP_VERSION = pkg.version;
+const CURRENT_YEAR = new Date().getFullYear();
+
+export type AppSection = 'monitoring' | 'inventory' | 'groups' | 'assets' | 'users' | 'logs';
 
 interface AppShellProps {
   user: UserRecord;
@@ -40,9 +45,10 @@ interface NavItem {
 const SECTION_TITLES: Record<AppSection, string> = {
   monitoring: 'Monitoramento em Tempo Real',
   inventory: 'Descoberta ARP & Inventário',
-  assets: 'Cadastro de Ativos de Rede',
+  groups: 'Grupos de Ativos de Rede',
+  assets: 'Cadastro de Ativo de Rede',
   users: 'Gerenciamento de Usuários',
-  logs: 'Logs de Inatividade e Banco',
+  logs: 'Logs, E-mails e Auditoria',
 };
 
 export function AppShell({
@@ -67,16 +73,22 @@ export function AppShell({
       visible: true,
     },
     {
+      id: 'assets',
+      label: 'Ativos',
+      icon: Server,
+      visible: canManageAssets(user.role),
+    },
+    {
       id: 'inventory',
       label: 'Descoberta & Inventário',
       icon: Radar,
       visible: true,
     },
     {
-      id: 'assets',
-      label: 'Ativos de Rede',
-      icon: Server,
-      visible: canManageAssets(user.role),
+      id: 'groups',
+      label: 'Grupos de Ativos',
+      icon: Layers,
+      visible: true,
     },
     {
       id: 'logs',
@@ -320,6 +332,15 @@ export function AppShell({
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
+
+        <footer className="mt-auto border-t border-slate-200/70 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 py-3">
+          <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+            <span>© {CURRENT_YEAR} Desenvolvido por Sandro B. Siqueira</span>
+            <span className="font-mono tabular-nums opacity-80">
+              NetPulse Local · v{APP_VERSION}
+            </span>
+          </div>
+        </footer>
       </div>
     </div>
   );
