@@ -11,6 +11,7 @@ import { canManageAssets, canManageUsers } from './utils/validation';
 import { AuthScreen } from './components/AuthScreen';
 import { AppShell, type AppSection } from './components/AppShell';
 import { MonitoringView } from './components/MonitoringView';
+import { DiscoveryInventoryView } from './components/DiscoveryInventoryView';
 import { AssetDetailDrawer } from './components/AssetDetailDrawer';
 import { AssetsView } from './components/AssetsView';
 import { UsersView } from './components/UsersView';
@@ -31,6 +32,7 @@ export default function App() {
 
   // Trigger counters to open create modals from the contextual top bar button
   const [assetCreateSignal, setAssetCreateSignal] = useState(0);
+  const [inventoryCreateSignal, setInventoryCreateSignal] = useState(0);
   const [userCreateSignal, setUserCreateSignal] = useState(0);
 
   const loadAuthStatus = useCallback(async () => {
@@ -133,6 +135,17 @@ export default function App() {
         <span>Novo Ativo</span>
       </button>
     );
+  } else if (section === 'inventory' && canManageAssets(user.role)) {
+    primaryAction = (
+      <button
+        type="button"
+        onClick={() => setInventoryCreateSignal((n) => n + 1)}
+        className="min-h-[38px] px-3.5 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+      >
+        <Plus className="w-4 h-4" aria-hidden="true" />
+        <span>Novo no Inventário</span>
+      </button>
+    );
   } else if (section === 'assets' && canManageAssets(user.role)) {
     primaryAction = (
       <button
@@ -195,6 +208,14 @@ export default function App() {
           }}
           onSelectAsset={(asset) => setSelectedAssetId(asset.id)}
           onGoToAssets={() => handleSelectSection('assets')}
+        />
+      )}
+
+      {section === 'inventory' && (
+        <DiscoveryInventoryView
+          userRole={user.role}
+          onMonitoringRefresh={fetchSnapshot}
+          createSignal={inventoryCreateSignal}
         />
       )}
 

@@ -26,6 +26,11 @@ import {
   type RawUserRow,
 } from './src/server/db';
 import {
+  detectLocalSubnets,
+  getLastArpScanResult,
+  runArpDiscoveryScan,
+} from './src/server/arpDiscovery';
+import {
   getPublicSmtpSettings,
   retryOutboxEmail,
   sendTestEmail,
@@ -33,6 +38,12 @@ import {
   validateSmtpPayload,
   verifySmtpConnection,
 } from './src/server/emailService';
+import {
+  createInventoryAsset,
+  deleteInventoryAsset,
+  listInventoryAssets,
+  updateInventoryAsset,
+} from './src/server/inventoryService';
 import {
   clearAssetRuntime,
   dismissScreenAlert,
@@ -1137,6 +1148,118 @@ app.get('/api/export/python-agent', requireAuth, (_req: AuthenticatedRequest, re
   res.setHeader('Content-Disposition', 'attachment; filename="netpulse_local.py"');
   res.send(script);
 });
+
+// ---------- ARP DISCOVERY & INVENTORY ROUTES ----------
+
+app.get('/api/discovery/subnets', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json(detectLocalSubnets());
+});
+
+app.get('/api/discovery/last', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ result: getLastArpScanResult() });
+});
+
+app.post(
+  '/api/discovery/scan',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const subnet = typeof req.body?.subnet === 'string' ? req.body.subnet : undefined;
+      const result = await runArpDiscoveryScan(subnet);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Falha ao executar varredura ARP na sub-rede.',
+      });
+    }
+  },
+);
+
+app.get('/api/inventory', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ assets: listInventoryAssets() });
+});
+
+app.post(
+  '/api/inventory',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body ?? {};
+    const result = await createInventoryAsset({
+      nome: String(body.nome ?? ''),
+      ip_address: String(body.ip_address ?? ''),
+      mac_address: String(body.mac_address ?? ''),
+      fabricante: String(body.fabricante ?? ''),
+      modelo: body.modelo !== undefined ? String(body.modelo) : '',
+      localizacao: String(body.localizacao ?? ''),
+      firmware: body.firmware !== undefined && body.firmware !== null ? String(body.firmware) : null,
+      asset_type: body.asset_type,
+      status_monitoramento: body.status_monitoramento !== false,
+    });
+    if (result.error) {
+      res.status(result.status ?? 400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ asset: result.asset });
+  },
+);
+
+app.put(
+  '/api/inventory/:id',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID de inventário inválido.' });
+      return;
+    }
+    const body = req.body ?? {};
+    const result = await updateInventoryAsset(id, {
+      nome: body.nome !== undefined ? String(body.nome) : undefined,
+      ip_address: body.ip_address !== undefined ? String(body.ip_address) : undefined,
+      mac_address: body.mac_address !== undefined ? String(body.mac_address) : undefined,
+      fabricante: body.fabricante !== undefined ? String(body.fabricante) : undefined,
+      modelo: body.modelo !== undefined ? String(body.modelo) : undefined,
+      localizacao: body.localizacao !== undefined ? String(body.localizacao) : undefined,
+      firmware:
+        body.firmware !== undefined
+          ? body.firmware === null
+            ? null
+            : String(body.firmware)
+          : undefined,
+      asset_type: body.asset_type,
+      status_monitoramento:
+        body.status_monitoramento !== undefined ? Boolean(body.status_monitoramento) : undefined,
+    });
+    if (result.error) {
+      res.status(result.status ?? 400).json({ error: result.error });
+      return;
+    }
+    res.json({ asset: result.asset });
+  },
+);
+
+app.delete(
+  '/api/inventory/:id',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID de inventário inválido.' });
+      return;
+    }
+    const removeMonitoring = String(req.query.removeMonitoring ?? '') === 'true';
+    const result = deleteInventoryAsset(id, removeMonitoring);
+    if (!result.deleted) {
+      res.status(result.status ?? 404).json({ error: result.error ?? 'Ativo não encontrado.' });
+      return;
+    }
+    res.json({ deleted: true });
+  },
+);
 
 // ---------- VITE / STATIC FRONTEND ----------
 

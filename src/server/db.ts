@@ -7,6 +7,7 @@ import type {
   AssetType,
   EmailOutboxItem,
   IncidentLog,
+  InventoryAsset,
   NetworkAsset,
   UserRecord,
   UserRole,
@@ -116,6 +117,27 @@ export function initDatabase(): void {
       reject_unauthorized INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS inventory_assets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL,
+      ip_address TEXT NOT NULL,
+      mac_address TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      fabricante TEXT NOT NULL DEFAULT 'Desconhecido',
+      modelo TEXT NOT NULL DEFAULT '',
+      localizacao TEXT NOT NULL DEFAULT '',
+      firmware TEXT,
+      asset_type TEXT NOT NULL DEFAULT 'servidor' CHECK(asset_type IN ('servidor', 'switch', 'periferico')),
+      status_monitoramento INTEGER NOT NULL DEFAULT 1,
+      ultima_verificacao TEXT NOT NULL,
+      network_asset_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (network_asset_id) REFERENCES network_assets(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_inventory_assets_mac ON inventory_assets(mac_address);
+    CREATE INDEX IF NOT EXISTS idx_inventory_assets_ip ON inventory_assets(ip_address);
   `);
 
   // Non-destructive migration for existing databases created before error_message column
@@ -504,6 +526,46 @@ export function saveStoredSmtpSettings(params: {
     nowIso,
   );
   return getStoredSmtpSettings()!;
+}
+
+export interface RawInventoryRow {
+  id: number;
+  nome: string;
+  ip_address: string;
+  mac_address: string;
+  fabricante: string;
+  modelo: string;
+  localizacao: string;
+  firmware: string | null;
+  asset_type: AssetType;
+  status_monitoramento: number;
+  ultima_verificacao: string;
+  network_asset_id: number | null;
+  created_at: string;
+  updated_at: string;
+  monitoring_status?: AssetStatus | null;
+  last_ping_ms?: number | null;
+}
+
+export function mapInventoryRow(row: RawInventoryRow): InventoryAsset {
+  return {
+    id: row.id,
+    nome: row.nome,
+    ip_address: row.ip_address,
+    mac_address: row.mac_address.toUpperCase(),
+    fabricante: row.fabricante,
+    modelo: row.modelo,
+    localizacao: row.localizacao,
+    firmware: row.firmware ?? null,
+    asset_type: row.asset_type,
+    status_monitoramento: Boolean(row.status_monitoramento),
+    ultima_verificacao: row.ultima_verificacao,
+    network_asset_id: row.network_asset_id ?? null,
+    monitoring_status: row.monitoring_status ?? null,
+    last_ping_ms: row.last_ping_ms ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
 }
 
 export function listAllEmailOutbox(includeRecovery: boolean): EmailOutboxItem[] {

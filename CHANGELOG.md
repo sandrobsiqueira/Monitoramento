@@ -2,10 +2,15 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
-## [1.1.0] - Em desenvolvimento
+## [1.1.1] - 2026-12-06
 
-### Planejado / Em andamento
-- Novas melhorias e recursos desenvolvidos na branch `v1.1` (merge na `main` somente sob solicitação).
+### Adicionado
+- **Módulo de Descoberta de Rede (ARP Scan) e Inventário de Ativos:**
+  - Nova tabela `inventory_assets` no SQLite com chave única em `mac_address` e vínculo opcional `network_asset_id` com o monitoramento contínuo.
+  - Varredura ARP na sub-rede configurada (`/24` a `/30`) com detecção automática de interfaces locais, resolução automática de **Fabricante (OUI)** (base local + fallback online + detecção de MAC privado/aleatório) e coleta leve de **Modelo/Firmware** via SNMP v2c (`sysDescr`), HTTP e SSH.
+  - Conciliação automática por `mac_address`: atualiza `ip_address` em caso de mudança via DHCP (inclusive no monitoramento vinculado) e destaca novos dispositivos como *Pendentes de Cadastro*.
+  - Nova seção **Descoberta & Inventário** no menu lateral com abas de *Varredura ARP* e *Gestão de Inventário* (filtros por busca, fabricante, localização e monitoramento).
+  - **Módulo de Relatórios Exportáveis:** exportação do inventário filtrado em **CSV**, **Excel (`.xlsx`)** e **PDF** estilizado.
 
 ## [1.0.0] - 2026-12-02
 

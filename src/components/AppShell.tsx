@@ -6,6 +6,7 @@ import {
   Menu,
   Moon,
   Network,
+  Radar,
   Server,
   Sun,
   Users,
@@ -15,7 +16,7 @@ import type { UserRecord } from '../types/models';
 import type { ThemeMode } from '../hooks/useTheme';
 import { canManageAssets, canManageUsers, roleLabel } from '../utils/validation';
 
-export type AppSection = 'monitoring' | 'assets' | 'users' | 'logs';
+export type AppSection = 'monitoring' | 'inventory' | 'assets' | 'users' | 'logs';
 
 interface AppShellProps {
   user: UserRecord;
@@ -38,6 +39,7 @@ interface NavItem {
 
 const SECTION_TITLES: Record<AppSection, string> = {
   monitoring: 'Monitoramento em Tempo Real',
+  inventory: 'Descoberta ARP & Inventário',
   assets: 'Cadastro de Ativos de Rede',
   users: 'Gerenciamento de Usuários',
   logs: 'Logs de Inatividade e Banco',
@@ -62,6 +64,12 @@ export function AppShell({
       id: 'monitoring',
       label: 'Monitoramento',
       icon: Activity,
+      visible: true,
+    },
+    {
+      id: 'inventory',
+      label: 'Descoberta & Inventário',
+      icon: Radar,
       visible: true,
     },
     {

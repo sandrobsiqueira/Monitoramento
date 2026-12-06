@@ -147,3 +147,73 @@ export interface MonitoringSnapshotResponse {
     perifericos: number;
   };
 }
+
+export interface InventoryAsset {
+  id: number;
+  nome: string;
+  ip_address: string;
+  mac_address: string;
+  fabricante: string;
+  modelo: string;
+  localizacao: string;
+  firmware: string | null;
+  asset_type: AssetType;
+  status_monitoramento: boolean;
+  ultima_verificacao: string;
+  network_asset_id: number | null;
+  monitoring_status?: AssetStatus | null;
+  last_ping_ms?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryAssetPayload {
+  nome: string;
+  ip_address: string;
+  mac_address: string;
+  fabricante: string;
+  modelo?: string;
+  localizacao: string;
+  firmware?: string | null;
+  asset_type?: AssetType;
+  status_monitoramento: boolean;
+}
+
+export type DiscoverySyncStatus = 'pendente' | 'cadastrado' | 'ip_atualizado';
+
+export interface DiscoveredDevice {
+  ip_address: string;
+  mac_address: string;
+  fabricante: string;
+  hostname: string | null;
+  modelo: string | null;
+  firmware: string | null;
+  suggested_name: string;
+  suggested_asset_type: AssetType;
+  sync_status: DiscoverySyncStatus;
+  previous_ip: string | null;
+  inventory_asset_id: number | null;
+  inventory_asset?: InventoryAsset | null;
+  is_local_host: boolean;
+  discovered_at: string;
+}
+
+export interface LocalSubnetOption {
+  interface_name: string;
+  ip_address: string;
+  netmask: string;
+  cidr: string;
+}
+
+export interface ArpScanResult {
+  subnet: string;
+  scanned_at: string;
+  duration_ms: number;
+  summary: {
+    total_found: number;
+    pendentes: number;
+    cadastrados: number;
+    ips_atualizados: number;
+  };
+  devices: DiscoveredDevice[];
+}

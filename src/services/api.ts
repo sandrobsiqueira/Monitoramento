@@ -1,8 +1,12 @@
 import type {
+  ArpScanResult,
   AuthSessionResponse,
   AuthStatusResponse,
   EmailOutboxItem,
   IncidentLog,
+  InventoryAsset,
+  InventoryAssetPayload,
+  LocalSubnetOption,
   MonitoringSnapshotResponse,
   NetworkAsset,
   SmtpSettingsPublic,
@@ -287,6 +291,58 @@ export const api = {
         body: JSON.stringify({ recipient, settings }),
       },
     );
+  },
+
+  // ARP Discovery & Inventory
+  getDiscoverySubnets(): Promise<{
+    subnets: LocalSubnetOption[];
+    defaultSubnet: string;
+  }> {
+    return request<{ subnets: LocalSubnetOption[]; defaultSubnet: string }>(
+      '/api/discovery/subnets',
+    );
+  },
+
+  getLastDiscoveryScan(): Promise<{ result: ArpScanResult | null }> {
+    return request<{ result: ArpScanResult | null }>('/api/discovery/last');
+  },
+
+  runArpScan(subnet?: string): Promise<ArpScanResult> {
+    return request<ArpScanResult>('/api/discovery/scan', {
+      method: 'POST',
+      body: JSON.stringify({ subnet }),
+    });
+  },
+
+  listInventory(): Promise<{ assets: InventoryAsset[] }> {
+    return request<{ assets: InventoryAsset[] }>('/api/inventory');
+  },
+
+  createInventoryAsset(payload: InventoryAssetPayload): Promise<{ asset: InventoryAsset }> {
+    return request<{ asset: InventoryAsset }>('/api/inventory', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateInventoryAsset(
+    id: number,
+    payload: Partial<InventoryAssetPayload>,
+  ): Promise<{ asset: InventoryAsset }> {
+    return request<{ asset: InventoryAsset }>(`/api/inventory/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteInventoryAsset(
+    id: number,
+    removeMonitoring = false,
+  ): Promise<{ deleted: boolean }> {
+    const qs = removeMonitoring ? '?removeMonitoring=true' : '';
+    return request<{ deleted: boolean }>(`/api/inventory/${id}${qs}`, {
+      method: 'DELETE',
+    });
   },
 
   async downloadPythonAgent(): Promise<string> {
