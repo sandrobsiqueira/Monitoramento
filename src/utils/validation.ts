@@ -275,7 +275,7 @@ export function isValidCidrSubnet(value: string): boolean {
   const octets = match.slice(1, 5).map(Number);
   const prefix = Number(match[5]);
   if (!octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
-  return Number.isInteger(prefix) && prefix >= 24 && prefix <= 30;
+  return Number.isInteger(prefix) && prefix >= 8 && prefix <= 30;
 }
 
 export function validateInventoryInput(payload: {

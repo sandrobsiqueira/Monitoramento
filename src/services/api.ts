@@ -315,10 +315,31 @@ export const api = {
     return request<{ result: ArpScanResult | null }>('/api/discovery/last');
   },
 
-  runArpScan(subnet?: string): Promise<ArpScanResult> {
+  runArpScan(subnet?: string, signal?: AbortSignal): Promise<ArpScanResult> {
     return request<ArpScanResult>('/api/discovery/scan', {
       method: 'POST',
       body: JSON.stringify({ subnet }),
+      signal,
+    });
+  },
+
+  stopArpScan(): Promise<{
+    stopped: boolean;
+    wasRunning: boolean;
+    result: ArpScanResult | null;
+  }> {
+    return request<{
+      stopped: boolean;
+      wasRunning: boolean;
+      result: ArpScanResult | null;
+    }>('/api/discovery/stop', {
+      method: 'POST',
+    });
+  },
+
+  clearDiscoveryResults(): Promise<{ cleared: boolean }> {
+    return request<{ cleared: boolean }>('/api/discovery/clear', {
+      method: 'POST',
     });
   },
 

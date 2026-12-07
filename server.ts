@@ -38,9 +38,11 @@ import {
   recordAuditLog,
 } from './src/server/auditService';
 import {
+  clearLastArpScanResult,
   detectLocalSubnets,
   getLastArpScanResult,
   runArpDiscoveryScan,
+  stopActiveArpScan,
 } from './src/server/arpDiscovery';
 import {
   getPublicSmtpSettings,
@@ -1368,6 +1370,38 @@ app.post(
   },
 );
 
+const handleStopDiscovery = (_req: AuthenticatedRequest, res: Response) => {
+  const status = stopActiveArpScan();
+  res.json({
+    ...status,
+    result: getLastArpScanResult(),
+  });
+};
+
+app.post(
+  '/api/discovery/stop',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  handleStopDiscovery,
+);
+
+app.post(
+  '/api/arp-scan/parar',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  handleStopDiscovery,
+);
+
+app.post(
+  '/api/discovery/clear',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  (_req: AuthenticatedRequest, res: Response) => {
+    clearLastArpScanResult();
+    res.json({ cleared: true });
+  },
+);
+
 app.get('/api/inventory', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const grupoFilter = typeof req.query.grupo_id === 'string' ? req.query.grupo_id : undefined;
   res.json({ assets: listInventoryAssets(grupoFilter) });
@@ -1480,7 +1514,7 @@ app.post(
         nome: String(body.nome ?? ''),
         descricao: body.descricao !== undefined ? String(body.descricao) : '',
         cor: body.cor !== undefined ? String(body.cor) : '#0284c7',
-        icone: body.icone !== undefined ? String(body.icone) : 'layers',
+        icone: body.icone !== undefined ? String(body.icone) : 'network',
       },
       extractAuditContext(req),
     );
@@ -1492,33 +1526,42 @@ app.post(
   },
 );
 
+const handleUpdateGroup = (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID do grupo inválido.' });
+    return;
+  }
+  const body = req.body ?? {};
+  const result = updateAssetGroup(
+    id,
+    {
+      nome: body.nome !== undefined ? String(body.nome) : undefined,
+      descricao: body.descricao !== undefined ? String(body.descricao) : undefined,
+      cor: body.cor !== undefined ? String(body.cor) : undefined,
+      icone: body.icone !== undefined ? String(body.icone) : undefined,
+    },
+    extractAuditContext(req),
+  );
+  if (result.error) {
+    res.status(result.status ?? 400).json({ error: result.error });
+    return;
+  }
+  res.json({ group: result.group });
+};
+
 app.put(
   '/api/groups/:id',
   requireAuth,
   requireRoles('admin', 'operador'),
-  (req: AuthenticatedRequest, res: Response) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      res.status(400).json({ error: 'ID do grupo inválido.' });
-      return;
-    }
-    const body = req.body ?? {};
-    const result = updateAssetGroup(
-      id,
-      {
-        nome: body.nome !== undefined ? String(body.nome) : undefined,
-        descricao: body.descricao !== undefined ? String(body.descricao) : undefined,
-        cor: body.cor !== undefined ? String(body.cor) : undefined,
-        icone: body.icone !== undefined ? String(body.icone) : undefined,
-      },
-      extractAuditContext(req),
-    );
-    if (result.error) {
-      res.status(result.status ?? 400).json({ error: result.error });
-      return;
-    }
-    res.json({ group: result.group });
-  },
+  handleUpdateGroup,
+);
+
+app.patch(
+  '/api/groups/:id',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  handleUpdateGroup,
 );
 
 app.delete(
@@ -1558,7 +1601,7 @@ app.get('/api/audit', requireAuth, (req: AuthenticatedRequest, res: Response) =>
 // ---------- VITE / STATIC FRONTEND ----------
 
 async function startServer(): Promise<void> {
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
@@ -1569,7 +1612,9 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = process.env.NETPULSE_DIST_DIR?.trim()
+      ? path.resolve(process.env.NETPULSE_DIST_DIR.trim())
+      : path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');

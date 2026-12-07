@@ -3,10 +3,32 @@ import { recordAuditLog, type AuditContext } from './auditService';
 import { db, mapAssetGroupRow, type RawAssetGroupRow } from './db';
 
 const ALLOWED_COLORS_REGEX = /^#[0-9a-fA-F]{6}$/;
+const ALLOWED_ICON_REGEX = /^[a-z0-9-]{2,32}$/;
+
+export const VALID_GROUP_ICONS = [
+  'switch',
+  'router',
+  'sdwan',
+  'access-point',
+  'wifi',
+  'server',
+  'desktop',
+  'notebook',
+  'monitor',
+  'telefone-ip',
+  'camera-ip',
+  'celular',
+] as const;
 
 export function normalizeGroupColor(color?: string): string {
   const trimmed = (color ?? '').trim();
   return ALLOWED_COLORS_REGEX.test(trimmed) ? trimmed.toLowerCase() : '#0284c7';
+}
+
+export function normalizeGroupIcon(icone?: string | null): string {
+  const trimmed = (icone ?? '').trim().toLowerCase();
+  if (!trimmed) return 'network';
+  return ALLOWED_ICON_REGEX.test(trimmed) ? trimmed : 'network';
 }
 
 export function validateAssetGroupInput(payload: AssetGroupPayload): string | null {
@@ -20,6 +42,9 @@ export function validateAssetGroupInput(payload: AssetGroupPayload): string | nu
   }
   if (payload.cor && !ALLOWED_COLORS_REGEX.test(payload.cor.trim())) {
     return 'Cor inválida. Use formato hexadecimal (ex.: #0284c7).';
+  }
+  if (payload.icone && !ALLOWED_ICON_REGEX.test(payload.icone.trim().toLowerCase())) {
+    return 'Identificador de ícone inválido.';
   }
   return null;
 }
@@ -91,7 +116,7 @@ export function createAssetGroup(
 
   const descricao = (payload.descricao ?? '').trim();
   const cor = normalizeGroupColor(payload.cor);
-  const icone = (payload.icone ?? 'layers').trim() || 'layers';
+  const icone = normalizeGroupIcon(payload.icone);
   const nowIso = new Date().toISOString();
 
   const info = db
@@ -155,7 +180,7 @@ export function updateAssetGroup(
 
   const descricao = (merged.descricao ?? '').trim();
   const cor = normalizeGroupColor(merged.cor);
-  const icone = (merged.icone ?? 'layers').trim() || 'layers';
+  const icone = normalizeGroupIcon(merged.icone);
   const nowIso = new Date().toISOString();
 
   db.prepare(

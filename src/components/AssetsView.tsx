@@ -18,6 +18,7 @@ import {
   assetTypeLabel,
   validateAssetInput,
 } from '../utils/validation';
+import { GroupBadge, GroupSelect } from './GroupIcon';
 
 interface AssetsViewProps {
   assets: NetworkAsset[];
@@ -261,20 +262,17 @@ export function AssetsView({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <select
-            aria-label="Filtrar ativos por grupo"
+          <GroupSelect
+            ariaLabel="Filtrar ativos por grupo"
             value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
-          >
-            <option value="todos">Todos os Grupos</option>
-            <option value="none">Sem Grupo</option>
-            {groups.map((g) => (
-              <option key={g.id} value={String(g.id)}>
-                {g.nome}
-              </option>
-            ))}
-          </select>
+            onChange={setGroupFilter}
+            groups={groups}
+            includeAllOption
+            allLabel="Todos os Grupos"
+            noneValue="none"
+            noneLabel="Sem Grupo"
+            className="sm:min-w-[185px]"
+          />
 
           <div className="relative sm:w-64">
             <Search
@@ -352,25 +350,7 @@ export function AssetsView({
                         </p>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {asset.grupo ? (
-                          <span
-                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border"
-                            style={{
-                              backgroundColor: `${asset.grupo.cor}1a`,
-                              borderColor: `${asset.grupo.cor}55`,
-                              color: asset.grupo.cor,
-                            }}
-                          >
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: asset.grupo.cor }}
-                              aria-hidden="true"
-                            />
-                            <span>{asset.grupo.nome}</span>
-                          </span>
-                        ) : (
-                          <span className="text-xs text-slate-400">Sem grupo</span>
-                        )}
+                        <GroupBadge group={asset.grupo} size="sm" />
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
                         {assetTypeLabel(asset.asset_type)}
@@ -446,25 +426,7 @@ export function AssetsView({
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-semibold text-sm text-slate-900">{asset.name}</p>
-                        {asset.grupo ? (
-                          <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                            style={{
-                              backgroundColor: `${asset.grupo.cor}1a`,
-                              borderColor: `${asset.grupo.cor}55`,
-                              color: asset.grupo.cor,
-                            }}
-                          >
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: asset.grupo.cor }}
-                              aria-hidden="true"
-                            />
-                            <span>{asset.grupo.nome}</span>
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">Sem grupo</span>
-                        )}
+                        <GroupBadge group={asset.grupo} size="xs" />
                       </div>
                       <p className="text-xs text-slate-500">
                         {assetTypeLabel(asset.asset_type)} ·{' '}
@@ -638,19 +600,16 @@ export function AssetsView({
                   <label htmlFor="asset-group" className="block text-sm font-medium text-slate-700">
                     Grupo de Ativo
                   </label>
-                  <select
+                  <GroupSelect
                     id="asset-group"
+                    ariaLabel="Grupo de Ativo"
                     value={form.grupo_id}
-                    onChange={(e) => setForm({ ...form, grupo_id: e.target.value })}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
-                  >
-                    <option value="">Sem grupo</option>
-                    {groups.map((g) => (
-                      <option key={g.id} value={String(g.id)}>
-                        {g.nome}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(next) => setForm({ ...form, grupo_id: next })}
+                    groups={groups}
+                    noneValue=""
+                    noneLabel="Sem grupo"
+                    className="mt-1.5"
+                  />
                 </div>
               </div>
 

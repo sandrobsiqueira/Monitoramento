@@ -34,6 +34,7 @@ import {
   getAssetStatusDisplay,
   statusLabel,
 } from '../utils/validation';
+import { GroupBadge, GroupSelect } from './GroupIcon';
 
 interface MonitoringViewProps {
   snapshot: MonitoringSnapshotResponse | null;
@@ -330,20 +331,17 @@ export function MonitoringView({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <select
-            aria-label="Filtrar monitoramento por grupo"
+          <GroupSelect
+            ariaLabel="Filtrar monitoramento por grupo"
             value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
-          >
-            <option value="todos">Todos os grupos</option>
-            <option value="sem_grupo">Sem grupo</option>
-            {groups.map((g) => (
-              <option key={g.id} value={String(g.id)}>
-                Grupo: {g.nome}
-              </option>
-            ))}
-          </select>
+            onChange={setGroupFilter}
+            groups={groups}
+            includeAllOption
+            allLabel="Todos os grupos"
+            noneValue="sem_grupo"
+            noneLabel="Sem grupo"
+            className="sm:min-w-[185px]"
+          />
 
           <div className="relative flex-1 sm:w-56">
             <Search
@@ -482,27 +480,7 @@ export function MonitoringView({
                       <AssetStatusIcon status={asset.status} size="md" />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                          {asset.grupo ? (
-                            <span
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                              style={{
-                                backgroundColor: `${asset.grupo.cor}1a`,
-                                borderColor: `${asset.grupo.cor}55`,
-                                color: asset.grupo.cor,
-                              }}
-                            >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                                style={{ backgroundColor: asset.grupo.cor }}
-                                aria-hidden="true"
-                              />
-                              <span>{asset.grupo.nome}</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                              Sem grupo
-                            </span>
-                          )}
+                          <GroupBadge group={asset.grupo} size="xs" emptyVariant="pill" />
                           <span>{assetTypeLabel(asset.asset_type)}</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-slate-700">{asset.ip_address}</span>
@@ -722,25 +700,7 @@ export function MonitoringView({
                           </div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          {asset.grupo ? (
-                            <span
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                              style={{
-                                backgroundColor: `${asset.grupo.cor}1a`,
-                                borderColor: `${asset.grupo.cor}55`,
-                                color: asset.grupo.cor,
-                              }}
-                            >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                                style={{ backgroundColor: asset.grupo.cor }}
-                                aria-hidden="true"
-                              />
-                              <span>{asset.grupo.nome}</span>
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">Sem grupo</span>
-                          )}
+                          <GroupBadge group={asset.grupo} size="xs" />
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-slate-700">
                           {asset.ip_address}
@@ -829,15 +789,18 @@ export function MonitoringView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-3 min-w-0">
                         <AssetStatusIcon status={asset.status} size="sm" />
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => onSelectAsset(asset)}
-                            className="font-semibold text-sm text-slate-900 hover:text-sky-700 text-left cursor-pointer truncate block"
-                          >
-                            {asset.name}
-                          </button>
-                          <p className="text-xs text-slate-500 mt-0.5 truncate">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectAsset(asset)}
+                              className="font-semibold text-sm text-slate-900 hover:text-sky-700 text-left cursor-pointer truncate"
+                            >
+                              {asset.name}
+                            </button>
+                            <GroupBadge group={asset.grupo} size="xs" />
+                          </div>
+                          <p className="text-xs text-slate-500 truncate">
                             <span className="font-mono text-slate-700">{asset.ip_address}</span> · {asset.location}
                           </p>
                         </div>

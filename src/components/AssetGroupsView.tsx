@@ -12,6 +12,7 @@ import {
 import type { AssetGroup, UserRole } from '../types/models';
 import { api } from '../services/api';
 import { canManageAssets } from '../utils/validation';
+import { GroupBadge, GroupIconPicker } from './GroupIcon';
 
 interface AssetGroupsViewProps {
   userRole: UserRole;
@@ -44,6 +45,7 @@ export function AssetGroupsView({
   const [nome, setNome] = useState('');
   const [descricao, setDescricao] = useState('');
   const [cor, setCor] = useState('#0284c7');
+  const [icone, setIcone] = useState('switch');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -81,6 +83,7 @@ export function AssetGroupsView({
     setNome('');
     setDescricao('');
     setCor('#0284c7');
+    setIcone('switch');
     setFormError(null);
     setModalOpen(true);
   }
@@ -90,6 +93,7 @@ export function AssetGroupsView({
     setNome(group.nome);
     setDescricao(group.descricao);
     setCor(group.cor || '#0284c7');
+    setIcone(group.icone || 'switch');
     setFormError(null);
     setModalOpen(true);
   }
@@ -109,6 +113,7 @@ export function AssetGroupsView({
           nome: nome.trim(),
           descricao: descricao.trim(),
           cor,
+          icone,
         });
         setFeedback({ type: 'success', text: `Grupo "${nome.trim()}" atualizado com sucesso.` });
       } else {
@@ -116,6 +121,7 @@ export function AssetGroupsView({
           nome: nome.trim(),
           descricao: descricao.trim(),
           cor,
+          icone,
         });
         setFeedback({ type: 'success', text: `Grupo "${nome.trim()}" criado com sucesso.` });
       }
@@ -244,21 +250,7 @@ export function AssetGroupsView({
                 {groups.map((group) => (
                   <tr key={group.id} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span
-                        className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-semibold border"
-                        style={{
-                          backgroundColor: `${group.cor}1a`,
-                          borderColor: `${group.cor}55`,
-                          color: group.cor,
-                        }}
-                      >
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: group.cor }}
-                          aria-hidden="true"
-                        />
-                        <span>{group.nome}</span>
-                      </span>
+                      <GroupBadge group={group} size="md" />
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600 max-w-md">
                       {group.descricao || '—'}
@@ -312,8 +304,8 @@ export function AssetGroupsView({
             onClick={() => setModalOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl z-10 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="relative w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl z-10 overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
               <h3 id="group-modal-title" className="font-display text-base font-semibold text-slate-900">
                 {editingGroup ? 'Editar Grupo de Ativos' : 'Novo Grupo de Ativos'}
               </h3>
@@ -327,7 +319,7 @@ export function AssetGroupsView({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
               {formError && (
                 <div role="alert" className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800">
                   {formError}
@@ -363,47 +355,53 @@ export function AssetGroupsView({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-2">
-                  Cor da Badge
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {COLOR_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setCor(preset)}
-                      aria-label={`Selecionar cor ${preset}`}
-                      className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
-                        cor.toLowerCase() === preset
-                          ? 'scale-110 border-slate-900 dark:border-white'
-                          : 'border-transparent'
-                      }`}
-                      style={{ backgroundColor: preset }}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-2">
+                    Ícone do Grupo
+                  </label>
+                  <GroupIconPicker value={icone} color={cor} onChange={setIcone} />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-2">
+                    Cor da Badge
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCor(preset)}
+                        aria-label={`Selecionar cor ${preset}`}
+                        className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
+                          cor.toLowerCase() === preset
+                            ? 'scale-110 border-slate-900 dark:border-white'
+                            : 'border-transparent'
+                        }`}
+                        style={{ backgroundColor: preset }}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      aria-label="Cor personalizada"
+                      value={cor}
+                      onChange={(e) => setCor(e.target.value)}
+                      className="w-8 h-7 rounded cursor-pointer border border-slate-300 p-0"
                     />
-                  ))}
-                  <input
-                    type="color"
-                    aria-label="Cor personalizada"
-                    value={cor}
-                    onChange={(e) => setCor(e.target.value)}
-                    className="w-8 h-7 rounded cursor-pointer border border-slate-300 p-0"
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-slate-500">Pré-visualização:</span>
+                  <GroupBadge
+                    group={{
+                      nome: nome.trim() || 'Prévia do Grupo',
+                      cor,
+                      icone,
+                    }}
+                    size="md"
                   />
                 </div>
-                <div className="mt-3">
-                  <span
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border"
-                    style={{
-                      backgroundColor: `${cor}1a`,
-                      borderColor: `${cor}55`,
-                      color: cor,
-                    }}
-                  >
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: cor }} />
-                    <span>{nome.trim() || 'Prévia do Grupo'}</span>
-                  </span>
-                </div>
-              </div>
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
                 <button

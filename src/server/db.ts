@@ -14,7 +14,9 @@ import type {
   UserRole,
 } from '../types/models';
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = process.env.NETPULSE_DATA_DIR?.trim()
+  ? path.resolve(process.env.NETPULSE_DATA_DIR.trim())
+  : path.resolve(process.cwd(), '.data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -188,6 +190,11 @@ export function initDatabase(): void {
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_network_assets_grupo ON network_assets(grupo_id)');
 
+  const groupCols = db.prepare('PRAGMA table_info(grupos_ativos)').all() as Array<{ name: string }>;
+  if (!groupCols.some((c) => c.name === 'icone')) {
+    db.exec("ALTER TABLE grupos_ativos ADD COLUMN icone TEXT NOT NULL DEFAULT 'network'");
+  }
+
   seedDefaultGroupsIfEmpty();
   seedInitialAssetsIfEmpty();
 }
@@ -203,11 +210,11 @@ function seedDefaultGroupsIfEmpty(): void {
   const nowIso = new Date().toISOString();
   const defaults: Array<[string, string, string, string]> = [
     ['Servidores', 'Servidores físicos, máquinas virtuais e hosts críticos', '#0284c7', 'server'],
-    ['Switches', 'Switches de núcleo, distribuição e acesso de rede', '#7c3aed', 'network'],
+    ['Switches', 'Switches de núcleo, distribuição e acesso de rede', '#7c3aed', 'switch'],
     ['Roteadores', 'Gateways, firewalls e roteadores de borda/WAN', '#0d9488', 'router'],
-    ['Access Points', 'Pontos de acesso Wi-Fi corporativos', '#2563eb', 'wifi'],
+    ['Access Points', 'Pontos de acesso Wi-Fi corporativos', '#2563eb', 'access-point'],
     ['Impressoras', 'Impressoras multifuncionais e térmicas de rede', '#d97706', 'printer'],
-    ['Câmeras', 'Câmeras IP, NVRs e dispositivos de segurança', '#dc2626', 'camera'],
+    ['Câmeras', 'Câmeras IP, NVRs e dispositivos de segurança', '#dc2626', 'camera-ip'],
   ];
   for (const [nome, descricao, cor, icone] of defaults) {
     insertGroup.run(nome, descricao, cor, icone, nowIso, nowIso);

@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSweepTargetsForCidr,
+  clearLastArpScanResult,
   expandCidrHosts,
   extractModelAndFirmware,
+  getLastArpScanResult,
   isIpInCidr,
   parseArpTableOutput,
   parseSnmpSysDescrFromPacket,
+  stopActiveArpScan,
 } from './arpDiscovery';
+import { buildPaginationRange } from '../utils/pagination';
 import {
   isLocallyAdministeredMac,
   lookupLocalVendor,
@@ -24,14 +29,37 @@ test('normalizeMacAddress normalizes hyphen, colon and lowercase MAC addresses',
   assert.equal(normalizeMacAddress('invalid-mac'), null);
 });
 
-test('isValidCidrSubnet and expandCidrHosts handle valid /24 to /30 subnets', () => {
+test('isValidCidrSubnet, expandCidrHosts and buildSweepTargetsForCidr handle valid /8 to /30 subnets', () => {
+  assert.equal(isValidCidrSubnet('10.0.0.0/8'), true);
+  assert.equal(isValidCidrSubnet('172.16.0.0/12'), true);
+  assert.equal(isValidCidrSubnet('10.0.0.0/16'), true);
+  assert.equal(isValidCidrSubnet('192.168.0.0/22'), true);
   assert.equal(isValidCidrSubnet('192.168.1.0/24'), true);
   assert.equal(isValidCidrSubnet('192.168.1.0/30'), true);
-  assert.equal(isValidCidrSubnet('10.0.0.0/16'), false);
+  assert.equal(isValidCidrSubnet('10.0.0.0/7'), false);
+  assert.equal(isValidCidrSubnet('192.168.1.0/31'), false);
+  assert.equal(isValidCidrSubnet('192.168.1.0/32'), false);
   assert.equal(isValidCidrSubnet('999.1.1.0/24'), false);
 
   const hosts30 = expandCidrHosts('192.168.1.0/30');
   assert.deepEqual(hosts30, ['192.168.1.1', '192.168.1.2']);
+
+  // Garante que expandCidrHosts respeita o limite seguro mesmo em /8
+  const capped8 = expandCidrHosts('10.0.0.0/8', 50);
+  assert.equal(capped8.length, 50);
+  assert.equal(capped8[0], '10.0.0.1');
+
+  // Garante varredura direcionada segura em /8 e /16 sem estourar memória
+  const plan16 = buildSweepTargetsForCidr('10.20.0.0/16', ['10.20.5.10'], ['10.20.1.42'], 1024);
+  assert.equal(plan16.isLargeSubnet, true);
+  assert.ok(plan16.hosts.length <= 1024 && plan16.hosts.length > 0);
+  assert.ok(plan16.hosts.includes('10.20.1.1'));
+  assert.ok(plan16.hosts.includes('10.20.5.10'));
+  assert.ok(plan16.targetedBlocks.includes('10.20.1.0/24'));
+
+  assert.equal(isIpInCidr('10.255.12.5', '10.0.0.0/8'), true);
+  assert.equal(isIpInCidr('11.0.0.1', '10.0.0.0/8'), false);
+  assert.equal(isIpInCidr('172.16.45.10', '172.16.0.0/16'), true);
   assert.equal(isIpInCidr('192.168.1.42', '192.168.1.0/24'), true);
   assert.equal(isIpInCidr('192.168.2.42', '192.168.1.0/24'), false);
 });
@@ -123,4 +151,21 @@ test('validateInventoryInput validates required fields and MAC format', () => {
     localizacao: 'Rack Principal',
   });
   assert.ok(badMac && badMac.includes('MAC'));
+});
+
+test('stopActiveArpScan and clearLastArpScanResult work safely when idle', () => {
+  const stopRes = stopActiveArpScan();
+  assert.equal(stopRes.stopped, true);
+  assert.equal(stopRes.wasRunning, false);
+
+  clearLastArpScanResult();
+  assert.equal(getLastArpScanResult(), null);
+});
+
+test('buildPaginationRange generates numbered pages with ellipsis for large datasets', () => {
+  assert.deepEqual(buildPaginationRange(1, 1), [1]);
+  assert.deepEqual(buildPaginationRange(2, 5), [1, 2, 3, 4, 5]);
+  assert.deepEqual(buildPaginationRange(1, 12), [1, 2, 3, 4, 'ellipsis', 12]);
+  assert.deepEqual(buildPaginationRange(6, 12), [1, 'ellipsis', 5, 6, 7, 'ellipsis', 12]);
+  assert.deepEqual(buildPaginationRange(12, 12), [1, 'ellipsis', 9, 10, 11, 12]);
 });

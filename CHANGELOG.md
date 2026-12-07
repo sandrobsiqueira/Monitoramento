@@ -2,6 +2,27 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.3] - 2026-12-07
+
+### Adicionado
+- **Aplicativo Desktop e Instalador Windows (`.exe`):**
+  - Pipeline automatizado (`npm run desktop:build`) que compila o frontend, empacota o backend com runtime Node.js + `better-sqlite3`, gera `NetPulseLocal.exe` (instância única, janela dedicada e bandeja do sistema em PT-BR), `UninstallNetPulse.exe` e o instalador único auto-contido `NetPulse-Local-Setup-1.1.3.exe`.
+  - Suporte a `NETPULSE_DATA_DIR`, `NETPULSE_DIST_DIR` e `PORT` no backend para execução empacotada isolada em `%LOCALAPPDATA%\NetPulse Local\data`.
+- **Controles de Varredura ARP (Iniciar, Parar Busca e Limpar Tela):**
+  - Novos endpoints `POST /api/discovery/stop` (alias `POST /api/arp-scan/parar`) e `POST /api/discovery/clear`.
+  - Cancelamento real no backend (`AbortController` + encerramento imediato dos processos `ping` sem processos órfãos), retornando os dispositivos já descobertos até a pausa.
+  - Botões **Parar Busca** e **Limpar Tela** posicionados ao lado de **Iniciar Varredura ARP**, mantendo todos os ativos salvos no SQLite intactos ao limpar a tela.
+- **Paginação Numerada Responsiva (1, 2, 3...):**
+  - Novo componente reutilizável `PaginationBar` aplicado nas abas **Varredura ARP** e **Gestão de Inventário** (desktop e mobile), com contador (*Mostrando X–Y de Z*), seletor de itens por página (`10`, `15`, `25`, `50`, `100`), botões **Anterior/Próxima**, reticências `…` e reset automático ao filtrar ou iniciar nova busca.
+- **Seletor Visual de Ícones de Rede para Grupos de Ativos:**
+  - Grade visual interativa no modal de **Grupos de Ativos** com 12 ícones dedicados (*Switches*, *Roteadores*, *SD-WAN*, *Access Point*, *Wi-Fi*, *Servidores*, *Desktop*, *Notebooks*, *Monitores*, *Telefone IP*, *Câmeras IP*, *Celulares*) e pré-visualização em tempo real (Ícone + Nome + Cor).
+  - Persistência validada do campo `icone` em `POST`/`PUT`/`PATCH /api/groups` com registro completo na auditoria (`auditoria_logs`).
+  - Exibição global dos ícones nas badges, seletores e filtros de **Grupos de Ativos**, **Ativos**, **Descoberta ARP & Inventário** e **Monitoramento**.
+
+### Corrigido
+- **Sub-rede CIDR para Varredura ARP (`/8` a `/30`):**
+  - Corrigida a validação CIDR para aceitar qualquer sub-rede IPv4 válida entre `/8` e `/30` (incluindo detecção real de máscaras locais `< /24`), com varredura inteligente direcionada para faixas amplas (`/8` a `/21`) e persistência da sub-rede personalizada em `localStorage`.
+
 ## [1.1.2] - 2026-12-06
 
 ### Adicionado

@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Download,
+  Eraser,
   FileSpreadsheet,
   FileText,
   HardDrive,
@@ -11,6 +12,7 @@ import {
   Radar,
   RefreshCw,
   Search,
+  Square,
   Trash2,
   Wifi,
   X,
@@ -31,6 +33,8 @@ import {
   exportInventoryExcel,
   exportInventoryPdf,
 } from '../utils/inventoryReports';
+import { GroupBadge, GroupSelect } from './GroupIcon';
+import { PaginationBar } from './PaginationBar';
 import {
   assetTypeLabel,
   canManageAssets,
@@ -78,12 +82,31 @@ export function DiscoveryInventoryView({
 }: DiscoveryInventoryViewProps) {
   const [tab, setTab] = useState<'scan' | 'inventory'>('scan');
   const [subnets, setSubnets] = useState<LocalSubnetOption[]>([]);
-  const [subnetInput, setSubnetInput] = useState('192.168.1.0/24');
+  const [subnetInput, setSubnetInput] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('netpulse_arp_subnet');
+      if (saved && isValidCidrSubnet(saved)) return saved;
+    } catch {
+      // ignora indisponibilidade de localStorage
+    }
+    return '';
+  });
+  const subnetInitializedRef = useRef(Boolean(subnetInput));
+  const subnetInputRef = useRef<HTMLInputElement | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const userStoppedScanRef = useRef(false);
   const [scanning, setScanning] = useState(false);
+  const [stoppingScan, setStoppingScan] = useState(false);
   const [scanResult, setScanResult] = useState<ArpScanResult | null>(null);
   const [inventory, setInventory] = useState<InventoryAsset[]>([]);
   const [groups, setGroups] = useState<AssetGroup[]>([]);
   const [loadingInventory, setLoadingInventory] = useState(true);
+
+  // Paginação (Descoberta ARP e Inventário)
+  const [scanPage, setScanPage] = useState(1);
+  const [scanPageSize, setScanPageSize] = useState(15);
+  const [invPage, setInvPage] = useState(1);
+  const [invPageSize, setInvPageSize] = useState(15);
 
   // Filtros do inventário
   const [search, setSearch] = useState('');
@@ -116,7 +139,10 @@ export function DiscoveryInventoryView({
         api.listGroups(),
       ]);
       setSubnets(subRes.subnets);
-      setSubnetInput((prev) => (prev === '192.168.1.0/24' && subRes.defaultSubnet ? subRes.defaultSubnet : prev));
+      if (!subnetInitializedRef.current) {
+        subnetInitializedRef.current = true;
+        setSubnetInput(subRes.defaultSubnet || '192.168.1.0/24');
+      }
       setInventory(invRes.assets);
       setGroups(groupsRes.groups);
       if (lastRes.result) {
@@ -134,6 +160,9 @@ export function DiscoveryInventoryView({
 
   useEffect(() => {
     void loadAll();
+    return () => {
+      scanAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -207,34 +236,162 @@ export function DiscoveryInventoryView({
     });
   }, [inventory, search, groupFilter, vendorFilter, locationFilter, monitoringFilter]);
 
+  // Reset automático da paginação ao alterar filtros ou quantidade por página
+  useEffect(() => {
+    setInvPage(1);
+  }, [search, groupFilter, vendorFilter, locationFilter, monitoringFilter, invPageSize]);
+
+  useEffect(() => {
+    const maxPages = Math.max(1, Math.ceil(liveDiscoveredDevices.length / scanPageSize));
+    if (scanPage > maxPages) setScanPage(maxPages);
+  }, [liveDiscoveredDevices.length, scanPageSize, scanPage]);
+
+  useEffect(() => {
+    const maxPages = Math.max(1, Math.ceil(filteredInventory.length / invPageSize));
+    if (invPage > maxPages) setInvPage(maxPages);
+  }, [filteredInventory.length, invPageSize, invPage]);
+
+  const paginatedDiscoveredDevices = useMemo(() => {
+    const start = (scanPage - 1) * scanPageSize;
+    return liveDiscoveredDevices.slice(start, start + scanPageSize);
+  }, [liveDiscoveredDevices, scanPage, scanPageSize]);
+
+  const paginatedInventory = useMemo(() => {
+    const start = (invPage - 1) * invPageSize;
+    return filteredInventory.slice(start, start + invPageSize);
+  }, [filteredInventory, invPage, invPageSize]);
+
+  function updateSubnetValue(nextValue: string) {
+    subnetInitializedRef.current = true;
+    setSubnetInput(nextValue);
+    try {
+      const trimmed = nextValue.trim();
+      if (isValidCidrSubnet(trimmed)) {
+        window.localStorage.setItem('netpulse_arp_subnet', trimmed);
+      }
+    } catch {
+      // ignora
+    }
+  }
+
   async function handleRunScan() {
-    if (!isValidCidrSubnet(subnetInput)) {
+    const trimmedSubnet = subnetInput.trim();
+    if (!isValidCidrSubnet(trimmedSubnet)) {
       setFeedback({
         type: 'error',
-        text: 'Sub-rede CIDR inválida. Informe uma faixa entre /24 e /30 (ex.: 192.168.1.0/24).',
+        text: 'Sub-rede CIDR inválida. Informe uma faixa entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
       });
       return;
     }
 
-    setScanning(true);
-    setFeedback(null);
     try {
-      const result = await api.runArpScan(subnetInput.trim());
+      window.localStorage.setItem('netpulse_arp_subnet', trimmedSubnet);
+    } catch {
+      // ignora
+    }
+
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    userStoppedScanRef.current = false;
+    setScanning(true);
+    setStoppingScan(false);
+    setFeedback(null);
+    setScanPage(1);
+
+    try {
+      const result = await api.runArpScan(trimmedSubnet, controller.signal);
       setScanResult(result);
+      setScanPage(1);
       const invRes = await api.listInventory();
       setInventory(invRes.assets);
       await onMonitoringRefresh();
-      setFeedback({
-        type: 'success',
-        text: `Varredura ARP concluída em ${(result.duration_ms / 1000).toFixed(1)}s na sub-rede ${result.subnet}: ${result.summary.total_found} dispositivo(s) encontrados (${result.summary.pendentes} pendentes, ${result.summary.ips_atualizados} IP(s) atualizados).`,
-      });
+      if (result.interrupted) {
+        setFeedback({
+          type: 'success',
+          text: `Varredura interrompida pelo usuário. Exibindo ${result.summary.total_found} dispositivo(s) encontrados até o momento da pausa.`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          text: `Varredura ARP concluída em ${(result.duration_ms / 1000).toFixed(1)}s na sub-rede ${result.subnet}: ${result.summary.total_found} dispositivo(s) encontrados (${result.summary.pendentes} pendentes, ${result.summary.ips_atualizados} IP(s) atualizados).`,
+        });
+      }
     } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Erro ao executar varredura ARP.',
-      });
+      const isAbortError =
+        userStoppedScanRef.current ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+
+      if (isAbortError) {
+        try {
+          const lastRes = await api.getLastDiscoveryScan();
+          if (lastRes.result) {
+            setScanResult(lastRes.result);
+            setScanPage(1);
+          }
+          setFeedback({
+            type: 'success',
+            text: lastRes.result
+              ? `Varredura interrompida pelo usuário. Exibindo ${lastRes.result.summary.total_found} dispositivo(s) encontrados até a interrupção.`
+              : 'Varredura interrompida pelo usuário.',
+          });
+        } catch {
+          setFeedback({
+            type: 'success',
+            text: 'Varredura interrompida pelo usuário.',
+          });
+        }
+      } else {
+        setFeedback({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Erro ao executar varredura ARP.',
+        });
+      }
     } finally {
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+      }
       setScanning(false);
+      setStoppingScan(false);
+    }
+  }
+
+  async function handleStopScan() {
+    if (!scanning || stoppingScan) return;
+    setStoppingScan(true);
+    userStoppedScanRef.current = true;
+
+    const currentController = scanAbortRef.current;
+    // Garante que a requisição seja encerrada no frontend caso o backend demore a responder após o sinal
+    const safetyTimer = window.setTimeout(() => {
+      currentController?.abort();
+    }, 1800);
+
+    try {
+      const res = await api.stopArpScan();
+      if (res.result) {
+        setScanResult(res.result);
+        setScanPage(1);
+      }
+    } catch {
+      currentController?.abort();
+    } finally {
+      window.clearTimeout(safetyTimer);
+    }
+  }
+
+  async function handleClearScanResults() {
+    if (scanning) return;
+    setScanResult(null);
+    setScanPage(1);
+    setFeedback({
+      type: 'success',
+      text: 'Tela de busca limpa. Nenhum ativo salvo no inventário foi alterado.',
+    });
+    try {
+      await api.clearDiscoveryResults();
+    } catch {
+      // ignora erro de rede ao limpar cache em memória; o estado local já foi limpo
     }
   }
 
@@ -541,10 +698,13 @@ export function DiscoveryInventoryView({
                     </label>
                     <select
                       id="subnet-preset"
-                      value={subnets.some((s) => s.cidr === subnetInput) ? subnetInput : '__custom__'}
+                      value={subnets.some((s) => s.cidr === subnetInput.trim()) ? subnetInput.trim() : '__custom__'}
                       onChange={(e) => {
                         if (e.target.value !== '__custom__') {
-                          setSubnetInput(e.target.value);
+                          updateSubnetValue(e.target.value);
+                        } else {
+                          subnetInputRef.current?.focus();
+                          subnetInputRef.current?.select();
                         }
                       }}
                       className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
@@ -561,35 +721,73 @@ export function DiscoveryInventoryView({
 
                 <div>
                   <label htmlFor="subnet-cidr" className="block text-xs font-medium text-slate-700">
-                    Sub-rede CIDR para Varredura ARP (/24 a /30)
+                    Sub-rede CIDR para Varredura ARP (/8 a /30)
                   </label>
                   <input
+                    ref={subnetInputRef}
                     id="subnet-cidr"
                     type="text"
                     value={subnetInput}
-                    onChange={(e) => setSubnetInput(e.target.value)}
-                    placeholder="192.168.1.0/24"
-                    className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                    onChange={(e) => updateSubnetValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && canEdit && !scanning) {
+                        e.preventDefault();
+                        void handleRunScan();
+                      }
+                    }}
+                    placeholder="192.168.1.0/24 ou 10.0.0.0/16"
+                    className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
+                      subnetInput.trim() && !isValidCidrSubnet(subnetInput)
+                        ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                        : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
+                    }`}
                   />
                 </div>
               </div>
 
               {canEdit && (
-                <button
-                  type="button"
-                  disabled={scanning}
-                  onClick={() => void handleRunScan()}
-                  className="min-h-[40px] px-5 py-2 rounded-lg bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700 disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-                >
-                  <Radar className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>{scanning ? 'Varrendo rede ARP...' : 'Iniciar Varredura ARP'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={() => void handleRunScan()}
+                    className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700 disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <Radar className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{scanning ? 'Varrendo rede ARP...' : 'Iniciar Varredura ARP'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!scanning || stoppingScan}
+                    onClick={() => void handleStopScan()}
+                    className="min-h-[40px] px-4 py-2 rounded-lg border border-red-300 bg-red-50 text-red-700 text-sm font-semibold hover:bg-red-600 hover:text-white hover:border-red-600 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-red-50 disabled:hover:text-red-700 disabled:hover:border-red-300 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                    <span>{stoppingScan ? 'Parando...' : 'Parar Busca'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={scanning || (!scanResult && liveDiscoveredDevices.length === 0)}
+                    onClick={() => void handleClearScanResults()}
+                    className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Eraser className="w-4 h-4" aria-hidden="true" />
+                    <span>Limpar Tela</span>
+                  </button>
+                </div>
               )}
             </div>
 
             <p className="text-xs text-slate-500">
-              A varredura dispara consultas rápidas na sub-rede, lê a tabela ARP real do sistema, identifica o <strong>Fabricante (OUI)</strong> pelo MAC Address, tenta coletar <strong>Modelo/Firmware</strong> (SNMP, HTTP e SSH) e concilia automaticamente mudanças de IP via DHCP.
+              A varredura aceita qualquer faixa CIDR entre <strong>/8 e /30</strong>, dispara consultas rápidas na rede, lê a tabela ARP real do sistema, identifica o <strong>Fabricante (OUI)</strong> pelo MAC Address, tenta coletar <strong>Modelo/Firmware</strong> (SNMP, HTTP e SSH) e concilia automaticamente mudanças de IP via DHCP.
             </p>
+            {scanResult?.scan_note && (
+              <p className="text-xs text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+                {scanResult.scan_note}
+              </p>
+            )}
           </section>
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -640,7 +838,7 @@ export function DiscoveryInventoryView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
-                      {liveDiscoveredDevices.map((dev) => (
+                      {paginatedDiscoveredDevices.map((dev) => (
                         <tr key={dev.mac_address} className="hover:bg-slate-50/70">
                           <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
                             <div>{dev.ip_address}</div>
@@ -675,19 +873,24 @@ export function DiscoveryInventoryView({
                             )}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            {dev.sync_status === 'pendente' ? (
-                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                                Pendente de Cadastro
-                              </span>
-                            ) : dev.sync_status === 'ip_atualizado' ? (
-                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200">
-                                IP Atualizado (DHCP)
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                Cadastrado · {dev.inventory_asset?.nome}
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {dev.sync_status === 'pendente' ? (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                  Pendente de Cadastro
+                                </span>
+                              ) : dev.sync_status === 'ip_atualizado' ? (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+                                  IP Atualizado (DHCP)
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  Cadastrado · {dev.inventory_asset?.nome}
+                                </span>
+                              )}
+                              {dev.inventory_asset?.grupo && (
+                                <GroupBadge group={dev.inventory_asset.grupo} size="xs" />
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             {canEdit && (
@@ -712,7 +915,7 @@ export function DiscoveryInventoryView({
 
                 {/* Mobile Cards for Discovery */}
                 <div className="lg:hidden divide-y divide-slate-200">
-                  {liveDiscoveredDevices.map((dev) => (
+                  {paginatedDiscoveredDevices.map((dev) => (
                     <div key={dev.mac_address} className="p-4 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -737,7 +940,12 @@ export function DiscoveryInventoryView({
                               : 'Cadastrado'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-700 font-medium">{dev.fabricante}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs text-slate-700 font-medium">{dev.fabricante}</p>
+                        {dev.inventory_asset?.grupo && (
+                          <GroupBadge group={dev.inventory_asset.grupo} size="xs" />
+                        )}
+                      </div>
                       {(dev.modelo || dev.firmware) && (
                         <p className="text-xs text-slate-500">
                           {dev.modelo || '—'} {dev.firmware ? `· FW: ${dev.firmware}` : ''}
@@ -759,6 +967,18 @@ export function DiscoveryInventoryView({
                     </div>
                   ))}
                 </div>
+
+                <PaginationBar
+                  totalItems={liveDiscoveredDevices.length}
+                  currentPage={scanPage}
+                  pageSize={scanPageSize}
+                  onPageChange={setScanPage}
+                  onPageSizeChange={(size) => {
+                    setScanPageSize(size);
+                    setScanPage(1);
+                  }}
+                  itemLabel="ativos encontrados"
+                />
               </>
             )}
           </div>
@@ -786,20 +1006,17 @@ export function DiscoveryInventoryView({
                   />
                 </div>
 
-                <select
-                  aria-label="Filtrar por grupo"
+                <GroupSelect
+                  ariaLabel="Filtrar por grupo"
                   value={groupFilter}
-                  onChange={(e) => setGroupFilter(e.target.value)}
-                  className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
-                >
-                  <option value="todos">Todos os grupos</option>
-                  <option value="sem_grupo">Sem grupo</option>
-                  {groups.map((g) => (
-                    <option key={g.id} value={String(g.id)}>
-                      {g.nome}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setGroupFilter}
+                  groups={groups}
+                  includeAllOption
+                  allLabel="Todos os grupos"
+                  noneValue="sem_grupo"
+                  noneLabel="Sem grupo"
+                  size="sm"
+                />
 
                 <select
                   aria-label="Filtrar por fabricante"
@@ -903,34 +1120,14 @@ export function DiscoveryInventoryView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {filteredInventory.map((asset) => (
+                    {paginatedInventory.map((asset) => (
                       <tr key={asset.id} className="hover:bg-slate-50/70 align-top">
                         <td className="py-3 px-4">
                           <p className="font-semibold text-slate-900">{asset.nome}</p>
                           <p className="text-xs text-slate-500">{assetTypeLabel(asset.asset_type)}</p>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          {asset.grupo ? (
-                            <span
-                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border"
-                              style={{
-                                backgroundColor: `${asset.grupo.cor}1a`,
-                                borderColor: `${asset.grupo.cor}55`,
-                                color: asset.grupo.cor,
-                              }}
-                            >
-                              <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: asset.grupo.cor }}
-                                aria-hidden="true"
-                              />
-                              <span>{asset.grupo.nome}</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                              Sem grupo
-                            </span>
-                          )}
+                          <GroupBadge group={asset.grupo} size="sm" emptyVariant="pill" />
                         </td>
                         <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">
                           <p className="font-semibold text-slate-800">{asset.ip_address}</p>
@@ -1002,11 +1199,14 @@ export function DiscoveryInventoryView({
 
               {/* Mobile Inventory Cards */}
               <div className="lg:hidden divide-y divide-slate-200">
-                {filteredInventory.map((asset) => (
+                {paginatedInventory.map((asset) => (
                   <div key={asset.id} className="p-4 space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="font-semibold text-sm text-slate-900">{asset.nome}</p>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-sm text-slate-900">{asset.nome}</p>
+                          <GroupBadge group={asset.grupo} size="xs" emptyVariant="pill" />
+                        </div>
                         <p className="font-mono text-xs text-slate-600">
                           {asset.ip_address} · {asset.mac_address}
                         </p>
@@ -1051,6 +1251,18 @@ export function DiscoveryInventoryView({
                   </div>
                 ))}
               </div>
+
+              <PaginationBar
+                totalItems={filteredInventory.length}
+                currentPage={invPage}
+                pageSize={invPageSize}
+                onPageChange={setInvPage}
+                onPageSizeChange={(size) => {
+                  setInvPageSize(size);
+                  setInvPage(1);
+                }}
+                itemLabel="ativos no inventário"
+              />
             </>
           )}
         </div>
@@ -1220,19 +1432,17 @@ export function DiscoveryInventoryView({
                   <label htmlFor="inv-grupo" className="block text-xs font-medium text-slate-700">
                     Grupo de Ativo
                   </label>
-                  <select
+                  <GroupSelect
                     id="inv-grupo"
+                    ariaLabel="Grupo de Ativo"
                     value={form.grupo_id}
-                    onChange={(e) => setForm({ ...form, grupo_id: e.target.value })}
-                    className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
-                  >
-                    <option value="">Sem grupo</option>
-                    {groups.map((g) => (
-                      <option key={g.id} value={String(g.id)}>
-                        {g.nome}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(next) => setForm({ ...form, grupo_id: next })}
+                    groups={groups}
+                    noneValue=""
+                    noneLabel="Sem grupo"
+                    size="sm"
+                    className="mt-1"
+                  />
                 </div>
 
                 <div className="sm:col-span-2">

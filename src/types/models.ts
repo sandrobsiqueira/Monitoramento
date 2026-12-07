@@ -263,6 +263,8 @@ export interface ArpScanResult {
   subnet: string;
   scanned_at: string;
   duration_ms: number;
+  interrupted?: boolean;
+  scan_note?: string;
   summary: {
     total_found: number;
     pendentes: number;
