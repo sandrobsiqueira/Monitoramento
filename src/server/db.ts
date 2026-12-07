@@ -14,7 +14,7 @@ import type {
   UserRole,
 } from '../types/models';
 
-const DATA_DIR = process.env.NETPULSE_DATA_DIR?.trim()
+export const DATA_DIR = process.env.NETPULSE_DATA_DIR?.trim()
   ? path.resolve(process.env.NETPULSE_DATA_DIR.trim())
   : path.resolve(process.cwd(), '.data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -193,6 +193,18 @@ export function initDatabase(): void {
   const groupCols = db.prepare('PRAGMA table_info(grupos_ativos)').all() as Array<{ name: string }>;
   if (!groupCols.some((c) => c.name === 'icone')) {
     db.exec("ALTER TABLE grupos_ativos ADD COLUMN icone TEXT NOT NULL DEFAULT 'network'");
+  }
+
+  const smtpCols = db.prepare('PRAGMA table_info(smtp_settings)').all() as Array<{ name: string }>;
+  if (!smtpCols.some((c) => c.name === 'seguranca')) {
+    db.exec("ALTER TABLE smtp_settings ADD COLUMN seguranca TEXT NOT NULL DEFAULT 'TLS'");
+    db.exec("UPDATE smtp_settings SET seguranca = CASE WHEN secure = 1 THEN 'SSL' ELSE 'TLS' END");
+  }
+  if (!smtpCols.some((c) => c.name === 'remetente_nome')) {
+    db.exec("ALTER TABLE smtp_settings ADD COLUMN remetente_nome TEXT NOT NULL DEFAULT 'Monitoramento de Rede'");
+  }
+  if (!smtpCols.some((c) => c.name === 'senha_criptografada')) {
+    db.exec("ALTER TABLE smtp_settings ADD COLUMN senha_criptografada TEXT NOT NULL DEFAULT ''");
   }
 
   seedDefaultGroupsIfEmpty();
@@ -591,8 +603,11 @@ export interface RawSmtpSettingsRow {
   host: string;
   port: number;
   secure: number;
+  seguranca?: string;
   user: string;
   pass: string;
+  senha_criptografada?: string;
+  remetente_nome?: string;
   from_email: string;
   reject_unauthorized: number;
   updated_at: string;
@@ -609,23 +624,28 @@ export function saveStoredSmtpSettings(params: {
   host: string;
   port: number;
   secure: boolean;
+  seguranca: 'TLS' | 'SSL' | 'NONE';
   user: string;
-  pass: string;
+  senha_criptografada: string;
+  remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
 }): RawSmtpSettingsRow {
   const nowIso = new Date().toISOString();
   db.prepare(
     `INSERT INTO smtp_settings (
-       id, enabled, host, port, secure, user, pass, from_email, reject_unauthorized, updated_at
-     ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       id, enabled, host, port, secure, seguranca, user, pass, senha_criptografada, remetente_nome, from_email, reject_unauthorized, updated_at
+     ) VALUES (1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        enabled = excluded.enabled,
        host = excluded.host,
        port = excluded.port,
        secure = excluded.secure,
+       seguranca = excluded.seguranca,
        user = excluded.user,
-       pass = excluded.pass,
+       pass = '',
+       senha_criptografada = excluded.senha_criptografada,
+       remetente_nome = excluded.remetente_nome,
        from_email = excluded.from_email,
        reject_unauthorized = excluded.reject_unauthorized,
        updated_at = excluded.updated_at`,
@@ -634,8 +654,10 @@ export function saveStoredSmtpSettings(params: {
     params.host,
     params.port,
     params.secure ? 1 : 0,
+    params.seguranca,
     params.user,
-    params.pass,
+    params.senha_criptografada,
+    params.remetente_nome,
     params.from_email,
     params.reject_unauthorized ? 1 : 0,
     nowIso,

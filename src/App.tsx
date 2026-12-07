@@ -18,6 +18,7 @@ import { AssetDetailDrawer } from './components/AssetDetailDrawer';
 import { AssetsView } from './components/AssetsView';
 import { UsersView } from './components/UsersView';
 import { LogsView } from './components/LogsView';
+import { SystemSettingsView } from './components/SystemSettingsView';
 import { useTheme } from './hooks/useTheme';
 
 export default function App() {
@@ -104,7 +105,7 @@ export default function App() {
 
   function handleSelectSection(next: AppSection) {
     if (!user) return;
-    if (next === 'users' && !canManageUsers(user.role)) return;
+    if ((next === 'users' || next === 'settings') && !canManageUsers(user.role)) return;
     if (next === 'assets' && !canManageAssets(user.role)) return;
     setSection(next);
   }
@@ -277,6 +278,10 @@ export default function App() {
       )}
 
       {section === 'logs' && <LogsView userRole={user.role} />}
+
+      {section === 'settings' && canManageUsers(user.role) && (
+        <SystemSettingsView user={user} onSmtpUpdated={loadAuthStatus} />
+      )}
 
       <AssetDetailDrawer
         asset={selectedAsset}

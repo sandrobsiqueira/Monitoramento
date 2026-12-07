@@ -2,6 +2,16 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.4] - 2026-12-07
+
+### Adicionado
+- **Configurações do Sistema — Servidor SMTP e Teste de Envio de E-mail:**
+  - Novo item **Configurações do Sistema** (ícone de engrenagem) na barra lateral de navegação para administradores, estruturado em abas iniciando em **Servidor SMTP**.
+  - Migrações não-destrutivas em `smtp_settings` adicionando `seguranca` (`TLS`, `SSL`, `NONE`), `remetente_nome` e `senha_criptografada` com criptografia **AES-256-GCM** (nunca armazenando ou retornando a senha em texto puro).
+  - Novos endpoints dedicados `GET /api/configuracoes/smtp`, `PUT /api/configuracoes/smtp` e `POST /api/configuracoes/smtp/testar` (com timeout de 10–12s e suporte a testar parâmetros antes ou depois de salvar).
+  - Registro obrigatório em `auditoria_logs` (`entidade: "ConfiguracaoSMTP"`, `acao: "CREATE" | "UPDATE"`) com mascaramento automático da senha (`"********"`) e filtro dedicado na aba **Auditoria**.
+  - Formulário completo de SMTP (toggle ativar/desativar, presets de provedores, host, porta, segurança, usuário, senha com mostrar/ocultar e preservação automática da senha salva, nome/e-mail remetente) e card dedicado **Testar Envio de E-mail** com feedback visual detalhado de sucesso ou erro técnico.
+
 ## [1.1.3] - 2026-12-07
 
 ### Adicionado

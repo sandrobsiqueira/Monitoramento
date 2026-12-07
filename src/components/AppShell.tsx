@@ -9,6 +9,7 @@ import {
   Network,
   Radar,
   Server,
+  Settings,
   Sun,
   Users,
   X,
@@ -21,7 +22,7 @@ import pkg from '../../package.json';
 const APP_VERSION = pkg.version;
 const CURRENT_YEAR = new Date().getFullYear();
 
-export type AppSection = 'monitoring' | 'inventory' | 'groups' | 'assets' | 'users' | 'logs';
+export type AppSection = 'monitoring' | 'inventory' | 'groups' | 'assets' | 'users' | 'logs' | 'settings';
 
 interface AppShellProps {
   user: UserRecord;
@@ -49,6 +50,7 @@ const SECTION_TITLES: Record<AppSection, string> = {
   assets: 'Cadastro de Ativo de Rede',
   users: 'Gerenciamento de Usuários',
   logs: 'Logs, E-mails e Auditoria',
+  settings: 'Configurações do Sistema',
 };
 
 export function AppShell({
@@ -100,6 +102,12 @@ export function AppShell({
       id: 'users',
       label: 'Usuários',
       icon: Users,
+      visible: canManageUsers(user.role),
+    },
+    {
+      id: 'settings',
+      label: 'Configurações do Sistema',
+      icon: Settings,
       visible: canManageUsers(user.role),
     },
   ];

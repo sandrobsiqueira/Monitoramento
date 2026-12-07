@@ -1,23 +1,113 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import nodemailer from 'nodemailer';
 import type {
   EmailOutboxItem,
+  SmtpSecurityMode,
   SmtpSettingsPublic,
   SmtpSettingsUpdatePayload,
+  SystemSmtpConfigResponse,
 } from '../types/models';
 import { isValidEmail, isValidIpOrHost } from '../utils/validation';
+import { recordAuditLog, type AuditContext } from './auditService';
 import {
+  DATA_DIR,
   db,
   getStoredSmtpSettings,
   saveStoredSmtpSettings,
 } from './db';
+
+const ENC_PREFIX = 'enc:v1:';
+let cachedKey: Buffer | null = null;
+
+function getSmtpEncryptionKey(): Buffer {
+  if (cachedKey) return cachedKey;
+
+  const envSecret =
+    process.env.SMTP_ENCRYPTION_KEY?.trim() ||
+    process.env.AUTH_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    '';
+
+  let secretMaterial = envSecret;
+  if (!secretMaterial) {
+    const keyFile = path.join(DATA_DIR, '.smtp.key');
+    try {
+      if (fs.existsSync(keyFile)) {
+        secretMaterial = fs.readFileSync(keyFile, 'utf8').trim();
+      }
+      if (!secretMaterial) {
+        secretMaterial = crypto.randomBytes(32).toString('hex');
+        fs.writeFileSync(keyFile, secretMaterial, { encoding: 'utf8', mode: 0o600 });
+      }
+    } catch {
+      secretMaterial = 'netpulse-local-fallback-key';
+    }
+  }
+
+  cachedKey = crypto.scryptSync(secretMaterial, 'netpulse-smtp-aes256-v1', 32);
+  return cachedKey;
+}
+
+export function encryptSmtpSecret(plain: string): string {
+  if (!plain) return '';
+  if (plain.startsWith(ENC_PREFIX)) return plain;
+  const key = getSmtpEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptSmtpSecret(stored: string | null | undefined): string {
+  if (!stored) return '';
+  if (!stored.startsWith(ENC_PREFIX)) {
+    // Compatibilidade com senhas legadas salvas antes da criptografia
+    return stored;
+  }
+  try {
+    const payload = stored.slice(ENC_PREFIX.length);
+    const [ivHex, tagHex, dataHex] = payload.split(':');
+    if (!ivHex || !tagHex || !dataHex) return '';
+    const key = getSmtpEncryptionKey();
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(ivHex, 'hex'),
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeSmtpSecurity(
+  seguranca?: string | null,
+  secureFallback?: boolean,
+): SmtpSecurityMode {
+  const upper = (seguranca ?? '').trim().toUpperCase();
+  if (upper === 'SSL' || upper === 'SSL/TLS') return 'SSL';
+  if (upper === 'NONE' || upper === 'NENHUMA') return 'NONE';
+  if (upper === 'TLS' || upper === 'STARTTLS') return 'TLS';
+  return secureFallback ? 'SSL' : 'TLS';
+}
 
 export interface ResolvedSmtpConfig {
   enabled: boolean;
   host: string;
   port: number;
   secure: boolean;
+  seguranca: SmtpSecurityMode;
   user: string;
   pass: string;
+  remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
   source: 'database' | 'env' | 'none';
@@ -35,13 +125,19 @@ export function isResolvedConfigReady(cfg: ResolvedSmtpConfig): boolean {
 export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
   const stored = getStoredSmtpSettings();
   if (stored) {
+    const seguranca = normalizeSmtpSecurity(stored.seguranca, Boolean(stored.secure));
+    const rawSecret = stored.senha_criptografada || stored.pass || '';
+    const decryptedPass = decryptSmtpSecret(rawSecret);
+
     return {
       enabled: Boolean(stored.enabled),
       host: stored.host.trim(),
       port: Number(stored.port) || 587,
-      secure: Boolean(stored.secure),
+      secure: seguranca === 'SSL',
+      seguranca,
       user: stored.user.trim(),
-      pass: stored.pass,
+      pass: decryptedPass,
+      remetente_nome: (stored.remetente_nome ?? '').trim() || 'Monitoramento de Rede',
       from_email: stored.from_email.trim() || stored.user.trim() || 'netpulse@local.lan',
       reject_unauthorized: Boolean(stored.reject_unauthorized),
       source: 'database',
@@ -54,15 +150,20 @@ export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
   const envUser = process.env.SMTP_USER?.trim() ?? '';
   const envPass = process.env.SMTP_PASS?.trim() ?? '';
   const envFrom = process.env.SMTP_FROM?.trim() || envUser || 'netpulse@local.lan';
+  const envFromName = process.env.SMTP_FROM_NAME?.trim() || 'Monitoramento de Rede';
 
   if (envHost) {
+    const safePort = Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : 587;
+    const seguranca: SmtpSecurityMode = safePort === 465 ? 'SSL' : 'TLS';
     return {
       enabled: true,
       host: envHost,
-      port: Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : 587,
-      secure: envPort === 465,
+      port: safePort,
+      secure: seguranca === 'SSL',
+      seguranca,
       user: envUser,
       pass: envPass,
+      remetente_nome: envFromName,
       from_email: envFrom,
       reject_unauthorized: true,
       source: 'env',
@@ -75,8 +176,10 @@ export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
     host: '',
     port: 587,
     secure: false,
+    seguranca: 'TLS',
     user: '',
     pass: '',
+    remetente_nome: envFromName,
     from_email: envFrom,
     reject_unauthorized: true,
     source: 'none',
@@ -95,13 +198,32 @@ export function getPublicSmtpSettings(): SmtpSettingsPublic {
     host: cfg.host,
     port: cfg.port,
     secure: cfg.secure,
+    seguranca: cfg.seguranca,
     user: cfg.user,
     has_pass: Boolean(cfg.pass),
+    remetente_nome: cfg.remetente_nome,
     from_email: cfg.from_email,
     reject_unauthorized: cfg.reject_unauthorized,
     source: cfg.source,
     configured: isResolvedConfigReady(cfg),
     updated_at: cfg.updated_at,
+  };
+}
+
+export function toSystemSmtpConfigResponse(pub: SmtpSettingsPublic): SystemSmtpConfigResponse {
+  return {
+    ativo: pub.enabled,
+    host: pub.host,
+    porta: pub.port,
+    seguranca: pub.seguranca,
+    usuario: pub.user,
+    senha_configurada: pub.has_pass,
+    remetente_nome: pub.remetente_nome,
+    remetente_email: pub.from_email,
+    reject_unauthorized: pub.reject_unauthorized,
+    configured: pub.configured,
+    source: pub.source,
+    updated_at: pub.updated_at,
   };
 }
 
@@ -113,6 +235,15 @@ export function validateSmtpPayload(
   const port = Number(payload.port);
   const user = (payload.user ?? '').trim();
   const fromEmail = (payload.from_email ?? '').trim();
+  const fromName = (payload.remetente_nome ?? '').trim();
+
+  if (payload.seguranca && !['TLS', 'SSL', 'NONE'].includes(payload.seguranca.toUpperCase())) {
+    return 'Tipo de segurança inválido. Selecione TLS (STARTTLS), SSL ou NONE.';
+  }
+
+  if (fromName.length > 100) {
+    return 'O nome do remetente deve ter no máximo 100 caracteres.';
+  }
 
   if (payload.enabled) {
     if (!host || !isValidIpOrHost(host)) {
@@ -127,8 +258,13 @@ export function validateSmtpPayload(
     if (user && !willHavePass) {
       return 'Informe a senha (ou Senha de App) para autenticar o usuário SMTP.';
     }
-  } else if (host && !isValidIpOrHost(host)) {
-    return 'Endereço do servidor SMTP inválido.';
+  } else {
+    if (host && !isValidIpOrHost(host)) {
+      return 'Endereço do servidor SMTP inválido.';
+    }
+    if (payload.port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+      return 'Informe uma porta SMTP válida entre 1 e 65535.';
+    }
   }
 
   if (fromEmail && !isValidEmail(fromEmail)) {
@@ -138,31 +274,109 @@ export function validateSmtpPayload(
   return null;
 }
 
-export function updateSmtpSettings(payload: SmtpSettingsUpdatePayload): SmtpSettingsPublic {
+function buildMaskedAuditSnapshot(cfg: {
+  enabled: boolean;
+  host: string;
+  port: number;
+  seguranca: SmtpSecurityMode;
+  user: string;
+  hasPass: boolean;
+  remetente_nome: string;
+  from_email: string;
+  reject_unauthorized: boolean;
+}) {
+  return {
+    ativo: cfg.enabled,
+    host: cfg.host,
+    porta: cfg.port,
+    seguranca: cfg.seguranca,
+    usuario: cfg.user,
+    senha: cfg.hasPass ? '********' : '(não definida)',
+    remetente_nome: cfg.remetente_nome,
+    remetente_email: cfg.from_email,
+    reject_unauthorized: cfg.reject_unauthorized,
+  };
+}
+
+export function updateSmtpSettings(
+  payload: SmtpSettingsUpdatePayload,
+  auditContext?: AuditContext,
+): SmtpSettingsPublic {
+  const existingRow = getStoredSmtpSettings();
   const current = resolveActiveSmtpConfig();
-  const nextPass = payload.clear_pass
+
+  const nextPassPlain = payload.clear_pass
     ? ''
     : payload.pass && payload.pass.length > 0
       ? payload.pass
       : current.pass;
 
+  const encryptedPass = nextPassPlain ? encryptSmtpSecret(nextPassPlain) : '';
   const port = Number.isInteger(Number(payload.port)) ? Number(payload.port) : 587;
   const host = (payload.host ?? '').trim();
   const user = (payload.user ?? '').trim();
+  const remetenteNome =
+    payload.remetente_nome !== undefined
+      ? payload.remetente_nome.trim() || 'Monitoramento de Rede'
+      : current.remetente_nome;
   const fromEmail = (payload.from_email ?? '').trim() || user || 'netpulse@local.lan';
+  const seguranca = normalizeSmtpSecurity(
+    payload.seguranca,
+    payload.secure !== undefined ? Boolean(payload.secure) : current.secure,
+  );
+  const rejectUnauthorized =
+    payload.reject_unauthorized !== undefined
+      ? Boolean(payload.reject_unauthorized)
+      : current.reject_unauthorized;
 
   saveStoredSmtpSettings({
     enabled: Boolean(payload.enabled),
     host,
     port,
-    secure: Boolean(payload.secure),
+    secure: seguranca === 'SSL',
+    seguranca,
     user,
-    pass: nextPass,
+    senha_criptografada: encryptedPass,
+    remetente_nome: remetenteNome,
     from_email: fromEmail,
-    reject_unauthorized: Boolean(payload.reject_unauthorized),
+    reject_unauthorized: rejectUnauthorized,
   });
 
-  return getPublicSmtpSettings();
+  const updated = getPublicSmtpSettings();
+
+  // Auditoria obrigatória com senha mascarada
+  recordAuditLog({
+    context: auditContext,
+    entidade: 'ConfiguracaoSMTP',
+    entidade_id: 1,
+    acao: existingRow ? 'UPDATE' : 'CREATE',
+    dados_anteriores: existingRow
+      ? buildMaskedAuditSnapshot({
+          enabled: current.enabled,
+          host: current.host,
+          port: current.port,
+          seguranca: current.seguranca,
+          user: current.user,
+          hasPass: Boolean(current.pass),
+          remetente_nome: current.remetente_nome,
+          from_email: current.from_email,
+          reject_unauthorized: current.reject_unauthorized,
+        })
+      : null,
+    dados_novos: buildMaskedAuditSnapshot({
+      enabled: updated.enabled,
+      host: updated.host,
+      port: updated.port,
+      seguranca: updated.seguranca,
+      user: updated.user,
+      hasPass: updated.has_pass,
+      remetente_nome: updated.remetente_nome,
+      from_email: updated.from_email,
+      reject_unauthorized: updated.reject_unauthorized,
+    }),
+  });
+
+  return updated;
 }
 
 export function formatSmtpError(err: unknown): string {
@@ -196,7 +410,7 @@ export function formatSmtpError(err: unknown): string {
   }
 
   if (/wrong version number|ssl routines|tls/i.test(raw) && !/self[- ]signed|unable to verify/i.test(raw)) {
-    return `Erro de criptografia SSL/TLS: para porta 465 marque SSL/TLS; para porta 587 deixe SSL/TLS desmarcado (STARTTLS automático). (${raw})`;
+    return `Erro de criptografia SSL/TLS: para porta 465 selecione SSL/TLS; para porta 587 selecione STARTTLS (TLS). (${raw})`;
   }
 
   if (/self[- ]signed|unable to verify|DEPTH_ZERO_SELF_SIGNED_CERT|CERT_/i.test(raw)) {
@@ -264,14 +478,27 @@ function mergeConfigWithOverride(
     : override.pass && override.pass.length > 0
       ? override.pass
       : current.pass;
+  const seguranca =
+    override.seguranca !== undefined
+      ? normalizeSmtpSecurity(override.seguranca)
+      : override.secure !== undefined
+        ? override.secure
+          ? 'SSL'
+          : 'TLS'
+        : current.seguranca;
 
   return {
     enabled: override.enabled !== undefined ? Boolean(override.enabled) : true,
     host: override.host !== undefined ? override.host.trim() : current.host,
     port,
-    secure: override.secure !== undefined ? Boolean(override.secure) : current.secure,
+    secure: seguranca === 'SSL',
+    seguranca,
     user: override.user !== undefined ? override.user.trim() : current.user,
     pass,
+    remetente_nome:
+      override.remetente_nome !== undefined && override.remetente_nome.trim()
+        ? override.remetente_nome.trim()
+        : current.remetente_nome,
     from_email:
       override.from_email !== undefined && override.from_email.trim()
         ? override.from_email.trim()
@@ -289,15 +516,25 @@ function createTransporter(cfg: ResolvedSmtpConfig) {
   return nodemailer.createTransport({
     host: cfg.host,
     port: cfg.port,
-    secure: cfg.secure,
+    secure: cfg.seguranca === 'SSL',
+    ignoreTLS: cfg.seguranca === 'NONE',
     auth: cfg.user ? { user: cfg.user, pass: cfg.pass } : undefined,
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
-    socketTimeout: 15_000,
+    socketTimeout: 12_000,
     tls: {
       rejectUnauthorized: cfg.reject_unauthorized,
     },
   });
+}
+
+function buildFromField(cfg: ResolvedSmtpConfig): { name: string; address: string } | string {
+  const address = cfg.from_email || cfg.user || 'netpulse@local.lan';
+  const name = (cfg.remetente_nome || '').trim();
+  if (name) {
+    return { name, address };
+  }
+  return address;
 }
 
 export async function verifySmtpConnection(
@@ -330,7 +567,7 @@ async function sendViaTransporter(
   try {
     const transporter = createTransporter(cfg);
     await transporter.sendMail({
-      from: cfg.from_email || cfg.user || 'netpulse@local.lan',
+      from: buildFromField(cfg),
       to: params.recipient,
       subject: params.subject,
       text: params.body,
@@ -378,11 +615,15 @@ export async function sendTestEmail(
   delivery_status: 'enviado_smtp' | 'caixa_local';
   error?: string;
   outbox_id: number;
+  host: string;
+  porta: number;
+  sent_at: string;
 }> {
   const cfg = mergeConfigWithOverride(override);
-  const nowStr = new Date().toLocaleString('pt-BR');
-  const subject = '[NetPulse TESTE] Confirmação de Envio SMTP';
-  const body = `Olá!\n\nEste é um e-mail de teste enviado pelo NetPulse Local para confirmar que o servidor SMTP está configurado e funcionando corretamente.\n\nServidor SMTP: ${cfg.host || '(não configurado)'}:${cfg.port}\nData/Hora: ${nowStr}\n\nSe você recebeu esta mensagem, os alertas automáticos de perda de ping e recuperação de ativos serão entregues normalmente.`;
+  const sentAtIso = new Date().toISOString();
+  const nowStr = new Date(sentAtIso).toLocaleString('pt-BR');
+  const subject = '[Teste SMTP] Configuração validada com sucesso';
+  const body = `Olá!\n\nEste é um e-mail de teste enviado pelo NetPulse Local para validar a configuração do servidor SMTP.\n\nServidor SMTP: ${cfg.host || '(não configurado)'}:${cfg.port}\nSegurança: ${cfg.seguranca}\nRemetente: ${cfg.remetente_nome} <${cfg.from_email}>\nData/Hora do envio: ${nowStr}\n\nSe você recebeu esta mensagem, o envio de alertas, notificações e relatórios por e-mail está operando corretamente.`;
 
   if (!isResolvedConfigReady({ ...cfg, enabled: true })) {
     return {
@@ -390,6 +631,9 @@ export async function sendTestEmail(
       delivery_status: 'caixa_local',
       error: 'Preencha os dados obrigatórios do servidor SMTP (host, porta e credenciais) antes de enviar o teste.',
       outbox_id: 0,
+      host: cfg.host,
+      porta: cfg.port,
+      sent_at: sentAtIso,
     };
   }
 
@@ -408,13 +652,16 @@ export async function sendTestEmail(
       `INSERT INTO email_outbox (recipient, subject, body, category, delivery_status, error_message, created_at)
        VALUES (?, ?, ?, 'alerta_ativo', ?, ?, ?)`,
     )
-    .run(recipient, subject, body, deliveryStatus, result.error, new Date().toISOString());
+    .run(recipient, subject, body, deliveryStatus, result.error, sentAtIso);
 
   return {
     ok: result.sent,
     delivery_status: deliveryStatus,
     error: result.error || undefined,
     outbox_id: Number(info.lastInsertRowid),
+    host: cfg.host,
+    porta: cfg.port,
+    sent_at: sentAtIso,
   };
 }
 

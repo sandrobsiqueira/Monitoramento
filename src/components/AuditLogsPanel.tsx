@@ -36,7 +36,10 @@ function formatFieldValue(val: unknown): string {
 function summarizeAuditChange(log: AuditLogRecord): string {
   const prev = log.dados_anteriores ?? {};
   const next = log.dados_novos ?? {};
-  const nameHint = String(next.nome ?? prev.nome ?? `#${log.entidade_id}`);
+  const nameHint =
+    log.entidade === 'ConfiguracaoSMTP'
+      ? String(next.host || prev.host || 'Servidor SMTP')
+      : String(next.nome ?? prev.nome ?? `#${log.entidade_id}`);
 
   if (log.acao === 'CREATE') {
     const extra = next.ip_address ? ` (${String(next.ip_address)})` : '';
@@ -148,6 +151,7 @@ export function AuditLogsPanel() {
           <option value="todas">Todas as entidades</option>
           <option value="GrupoAtivo">GrupoAtivo</option>
           <option value="Ativo">Ativo</option>
+          <option value="ConfiguracaoSMTP">ConfiguracaoSMTP</option>
         </select>
 
         <select

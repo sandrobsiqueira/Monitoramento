@@ -14,6 +14,10 @@ import type {
   NetworkAsset,
   SmtpSettingsPublic,
   SmtpSettingsUpdatePayload,
+  SystemSmtpConfigResponse,
+  SystemSmtpTestPayload,
+  SystemSmtpTestResponse,
+  SystemSmtpUpdatePayload,
   TelemetryPoint,
   UserRecord,
 } from '../types/models';
@@ -299,6 +303,27 @@ export const api = {
         body: JSON.stringify({ recipient, settings }),
       },
     );
+  },
+
+  // Configurações do Sistema — SMTP
+  getSystemSmtpConfig(): Promise<SystemSmtpConfigResponse> {
+    return request<SystemSmtpConfigResponse>('/api/configuracoes/smtp');
+  },
+
+  saveSystemSmtpConfig(
+    payload: SystemSmtpUpdatePayload,
+  ): Promise<SystemSmtpConfigResponse & { message: string }> {
+    return request<SystemSmtpConfigResponse & { message: string }>('/api/configuracoes/smtp', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testSystemSmtpConfig(payload: SystemSmtpTestPayload): Promise<SystemSmtpTestResponse> {
+    return request<SystemSmtpTestResponse>('/api/configuracoes/smtp/testar', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   // ARP Discovery & Inventory

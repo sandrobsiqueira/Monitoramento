@@ -46,8 +46,10 @@ import {
 } from './src/server/arpDiscovery';
 import {
   getPublicSmtpSettings,
+  normalizeSmtpSecurity,
   retryOutboxEmail,
   sendTestEmail,
+  toSystemSmtpConfigResponse,
   updateSmtpSettings,
   validateSmtpPayload,
   verifySmtpConnection,
@@ -1225,10 +1227,16 @@ app.put(
       enabled: Boolean(body.enabled),
       host: String(body.host ?? ''),
       port: Number(body.port ?? 587),
-      secure: Boolean(body.secure),
+      secure: body.secure !== undefined ? Boolean(body.secure) : undefined,
+      seguranca:
+        body.seguranca !== undefined
+          ? normalizeSmtpSecurity(String(body.seguranca))
+          : undefined,
       user: String(body.user ?? ''),
       pass: typeof body.pass === 'string' ? body.pass : undefined,
       clear_pass: Boolean(body.clear_pass),
+      remetente_nome:
+        body.remetente_nome !== undefined ? String(body.remetente_nome) : undefined,
       from_email: String(body.from_email ?? ''),
       reject_unauthorized:
         body.reject_unauthorized === undefined ? true : Boolean(body.reject_unauthorized),
@@ -1240,12 +1248,149 @@ app.put(
       return;
     }
 
-    const updated = updateSmtpSettings(payload);
+    const updated = updateSmtpSettings(payload, extractAuditContext(req));
     res.json({
       settings: updated,
       message: updated.configured
         ? 'Configuração SMTP salva e ativa para envio real de e-mails.'
         : 'Configuração SMTP salva (envio externo desativado ou incompleto).',
+    });
+  },
+);
+
+// ---------- CONFIGURAÇÕES DO SISTEMA — SERVIDOR SMTP ----------
+
+app.get(
+  '/api/configuracoes/smtp',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  (_req: AuthenticatedRequest, res: Response) => {
+    const pub = getPublicSmtpSettings();
+    res.json({
+      ...toSystemSmtpConfigResponse(pub),
+      settings: pub,
+    });
+  },
+);
+
+app.put(
+  '/api/configuracoes/smtp',
+  requireAuth,
+  requireRoles('admin'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body ?? {};
+    const current = getPublicSmtpSettings();
+    const rawSecurity = body.seguranca !== undefined ? String(body.seguranca) : undefined;
+    const seguranca = normalizeSmtpSecurity(
+      rawSecurity,
+      body.secure !== undefined ? Boolean(body.secure) : current.secure,
+    );
+
+    const payload = {
+      enabled: body.ativo !== undefined ? Boolean(body.ativo) : Boolean(body.enabled),
+      host: String(body.host ?? ''),
+      port: Number(body.porta ?? body.port ?? 587),
+      secure: seguranca === 'SSL',
+      seguranca,
+      user: String(body.usuario ?? body.user ?? ''),
+      pass:
+        typeof body.senha === 'string'
+          ? body.senha
+          : typeof body.pass === 'string'
+            ? body.pass
+            : undefined,
+      clear_pass: Boolean(body.limpar_senha ?? body.clear_pass),
+      remetente_nome:
+        body.remetente_nome !== undefined ? String(body.remetente_nome) : current.remetente_nome,
+      from_email: String(body.remetente_email ?? body.from_email ?? ''),
+      reject_unauthorized:
+        body.reject_unauthorized === undefined ? true : Boolean(body.reject_unauthorized),
+    };
+
+    const err = validateSmtpPayload(payload, current.has_pass);
+    if (err) {
+      res.status(400).json({ error: err });
+      return;
+    }
+
+    const updated = updateSmtpSettings(payload, extractAuditContext(req));
+    res.json({
+      ...toSystemSmtpConfigResponse(updated),
+      settings: updated,
+      message: updated.configured
+        ? 'Configurações SMTP salvas com sucesso! Senha armazenada de forma criptografada.'
+        : 'Configurações SMTP salvas (envio de e-mails desativado ou aguardando preenchimento completo).',
+    });
+  },
+);
+
+app.post(
+  '/api/configuracoes/smtp/testar',
+  requireAuth,
+  requireRoles('admin'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body ?? {};
+    const emailDestino = String(body.email_destino ?? body.recipient ?? '').trim();
+    if (!isValidEmail(emailDestino)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe um endereço de e-mail de destino válido para o teste.',
+      });
+      return;
+    }
+
+    const hasInlineForm =
+      body.host !== undefined ||
+      body.porta !== undefined ||
+      body.seguranca !== undefined ||
+      body.usuario !== undefined ||
+      body.senha !== undefined ||
+      body.remetente_email !== undefined ||
+      body.remetente_nome !== undefined;
+
+    const override = hasInlineForm
+      ? {
+          enabled: true,
+          host: body.host !== undefined ? String(body.host) : undefined,
+          port: body.porta !== undefined ? Number(body.porta) : undefined,
+          seguranca:
+            body.seguranca !== undefined
+              ? normalizeSmtpSecurity(String(body.seguranca))
+              : undefined,
+          user: body.usuario !== undefined ? String(body.usuario) : undefined,
+          pass: typeof body.senha === 'string' ? body.senha : undefined,
+          clear_pass: Boolean(body.limpar_senha),
+          remetente_nome:
+            body.remetente_nome !== undefined ? String(body.remetente_nome) : undefined,
+          from_email:
+            body.remetente_email !== undefined ? String(body.remetente_email) : undefined,
+          reject_unauthorized:
+            body.reject_unauthorized !== undefined ? Boolean(body.reject_unauthorized) : undefined,
+        }
+      : undefined;
+
+    const result = await sendTestEmail(emailDestino, override);
+    if (!result.ok) {
+      res.status(502).json({
+        ok: false,
+        delivery_status: result.delivery_status,
+        outbox_id: result.outbox_id,
+        host: result.host,
+        porta: result.porta,
+        sent_at: result.sent_at,
+        error: result.error ?? 'Falha ao enviar e-mail de teste via servidor SMTP.',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      delivery_status: result.delivery_status,
+      outbox_id: result.outbox_id,
+      host: result.host,
+      porta: result.porta,
+      sent_at: result.sent_at,
+      message: `E-mail de teste enviado com sucesso para ${emailDestino}. Verifique sua caixa de entrada ou spam.`,
     });
   },
 );

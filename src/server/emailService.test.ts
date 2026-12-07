@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHtmlEmail,
+  decryptSmtpSecret,
+  encryptSmtpSecret,
   formatSmtpError,
   isResolvedConfigReady,
+  normalizeSmtpSecurity,
   validateSmtpPayload,
   type ResolvedSmtpConfig,
 } from './emailService';
@@ -14,8 +17,10 @@ test('isResolvedConfigReady checks enabled state, host, port, and credentials', 
     host: 'smtp.gmail.com',
     port: 587,
     secure: false,
+    seguranca: 'TLS',
     user: 'alerta@empresa.com',
     pass: 'abcd efgh ijkl mnop',
+    remetente_nome: 'Monitoramento de Rede',
     from_email: 'alerta@empresa.com',
     reject_unauthorized: true,
     source: 'database',
@@ -118,4 +123,24 @@ test('buildHtmlEmail escapes HTML entities safely', () => {
   assert.ok(html.includes('&lt;script&gt;'));
   assert.ok(html.includes('&lt;b&gt;IP 10.0.0.1&lt;/b&gt;'));
   assert.ok(html.includes('<br />'));
+});
+
+test('encryptSmtpSecret and decryptSmtpSecret encrypt with AES-256-GCM and stay backward compatible', () => {
+  const secret = 'minha-senha-app-super-secreta-16';
+  const encrypted = encryptSmtpSecret(secret);
+  assert.ok(encrypted.startsWith('enc:v1:'));
+  assert.notEqual(encrypted, secret);
+  assert.equal(encrypted.includes(secret), false);
+  assert.equal(decryptSmtpSecret(encrypted), secret);
+  // Compatibilidade com senhas legadas em texto puro
+  assert.equal(decryptSmtpSecret('senha-legada'), 'senha-legada');
+  assert.equal(encryptSmtpSecret(''), '');
+});
+
+test('normalizeSmtpSecurity maps TLS, SSL and NONE modes properly', () => {
+  assert.equal(normalizeSmtpSecurity('SSL'), 'SSL');
+  assert.equal(normalizeSmtpSecurity('tls'), 'TLS');
+  assert.equal(normalizeSmtpSecurity('NONE'), 'NONE');
+  assert.equal(normalizeSmtpSecurity(undefined, true), 'SSL');
+  assert.equal(normalizeSmtpSecurity(undefined, false), 'TLS');
 });

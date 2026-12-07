@@ -135,13 +135,17 @@ export interface EmailOutboxItem {
   created_at: string;
 }
 
+export type SmtpSecurityMode = 'TLS' | 'SSL' | 'NONE';
+
 export interface SmtpSettingsPublic {
   enabled: boolean;
   host: string;
   port: number;
   secure: boolean;
+  seguranca: SmtpSecurityMode;
   user: string;
   has_pass: boolean;
+  remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
   source: 'database' | 'env' | 'none';
@@ -153,12 +157,57 @@ export interface SmtpSettingsUpdatePayload {
   enabled: boolean;
   host: string;
   port: number;
-  secure: boolean;
+  secure?: boolean;
+  seguranca?: SmtpSecurityMode;
   user: string;
   pass?: string;
   clear_pass?: boolean;
+  remetente_nome?: string;
   from_email: string;
   reject_unauthorized: boolean;
+}
+
+export interface SystemSmtpConfigResponse {
+  ativo: boolean;
+  host: string;
+  porta: number;
+  seguranca: SmtpSecurityMode;
+  usuario: string;
+  senha_configurada: boolean;
+  remetente_nome: string;
+  remetente_email: string;
+  reject_unauthorized: boolean;
+  configured: boolean;
+  source: 'database' | 'env' | 'none';
+  updated_at: string | null;
+}
+
+export interface SystemSmtpUpdatePayload {
+  ativo: boolean;
+  host: string;
+  porta: number;
+  seguranca: SmtpSecurityMode;
+  usuario: string;
+  senha?: string;
+  limpar_senha?: boolean;
+  remetente_nome: string;
+  remetente_email: string;
+  reject_unauthorized?: boolean;
+}
+
+export interface SystemSmtpTestPayload extends Partial<SystemSmtpUpdatePayload> {
+  email_destino: string;
+}
+
+export interface SystemSmtpTestResponse {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  delivery_status: 'enviado_smtp' | 'caixa_local';
+  outbox_id: number;
+  host?: string;
+  porta?: number;
+  sent_at?: string;
 }
 
 export interface ActiveScreenAlert {
