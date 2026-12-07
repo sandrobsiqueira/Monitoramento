@@ -2,6 +2,19 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.5] - 2026-12-07
+
+### Adicionado
+- **Coleta Real de Métricas via SNMP (v1 / v2c):**
+  - Cliente SNMP nativo em TypeScript (codificador/decodificador ASN.1 BER sobre UDP sem dependências C++ externas) com suporte a `snmpGet`, `snmpWalk`, `Counter32`, `Gauge32`, `TimeTicks` e `Counter64`.
+  - Coleta automática multi-fabricante de **CPU (%)**, **Memória (%)**, **Temperatura (°C)**, **Tráfego de Rede Rx/Tx (Mbps)** (contadores 64-bit com fallback 32-bit) e **Uptime** (`sysUpTime`) integrada ao motor de monitoramento contínuo.
+  - Migrações não-destrutivas em `network_assets` (`snmp_enabled`, `snmp_version`, `snmp_community`, `snmp_port`), persistência com mascaramento de `snmp_community` na auditoria e novo endpoint `POST /api/snmp/test`.
+  - Seção de configuração SNMP com botão **Testar** em tempo real no modal de **Cadastro/Edição de Ativos**, além de badges de status SNMP e exibição de **Uptime** nos cards do **Monitoramento**.
+
+### Melhorado
+- **Abas Dinâmicas por Grupo em Ativos e Monitoramento:**
+  - Removidas as abas fixas (`Servidores`, `Switches`, `Periféricos`) nas telas **Ativos** e **Monitoramento**; a barra de abas agora reflete dinamicamente o grupo selecionado no seletor **"Todos os Grupos"** (com ícone colorido e contador de ativos), mantendo o botão **Com Falha** no Monitoramento.
+
 ## [1.1.4] - 2026-12-07
 
 ### Adicionado

@@ -1,7 +1,9 @@
 import type {
   ActiveScreenAlert,
   NetworkAsset,
+  SnmpRuntimeStatus,
   TelemetryPoint,
+  TelemetrySource,
 } from '../types/models';
 import { evaluateAssetStatus } from '../utils/validation';
 import { db, mapAssetRow, type RawAssetRow } from './db';
@@ -14,6 +16,7 @@ import {
   isLocalHostTarget,
   probeHost,
 } from './networkProbe';
+import { collectSnmpTelemetry } from './snmpClient';
 
 export { dispatchEmailNotification, isSmtpConfigured };
 
@@ -42,6 +45,14 @@ interface StoredRemoteTelemetry {
   receivedAt: number;
 }
 
+interface SnmpRuntimeState {
+  status: SnmpRuntimeStatus;
+  sysDescr: string | null;
+  uptimeSec: number | null;
+  error: string | null;
+  source: TelemetrySource;
+}
+
 interface RuntimeState {
   historyByAsset: Map<number, TelemetryPoint[]>;
   forcedOfflineIds: Set<number>;
@@ -49,6 +60,7 @@ interface RuntimeState {
   openIncidentByAsset: Map<number, number>;
   lastSampledMsByAsset: Map<number, number>;
   remoteTelemetryByAsset: Map<number, StoredRemoteTelemetry>;
+  snmpRuntimeByAsset: Map<number, SnmpRuntimeState>;
   inFlightAssetIds: Set<number>;
   engineRunning: boolean;
   tickInProgress: boolean;
@@ -62,6 +74,7 @@ const state: RuntimeState = {
   openIncidentByAsset: new Map(),
   lastSampledMsByAsset: new Map(),
   remoteTelemetryByAsset: new Map(),
+  snmpRuntimeByAsset: new Map(),
   inFlightAssetIds: new Set(),
   engineRunning: true,
   tickInProgress: false,
@@ -91,9 +104,21 @@ export function isAssetSimulatedFault(assetId: number): boolean {
 }
 
 export function enrichAssetWithRuntime(asset: NetworkAsset): NetworkAsset {
+  const snmpRt = state.snmpRuntimeByAsset.get(asset.id);
+  const defaultSource: TelemetrySource = asset.snmp_enabled
+    ? 'snmp'
+    : isLocalHostTarget(asset.ip_address)
+      ? 'local'
+      : 'ping';
+
   return {
     ...asset,
     simulated_fault: state.forcedOfflineIds.has(asset.id),
+    snmp_status: asset.snmp_enabled ? snmpRt?.status ?? 'inativo' : 'inativo',
+    snmp_sys_descr: snmpRt?.sysDescr ?? null,
+    snmp_uptime_sec: snmpRt?.uptimeSec ?? null,
+    snmp_error: asset.snmp_enabled ? snmpRt?.error ?? null : null,
+    telemetry_source: snmpRt?.source ?? defaultSource,
   };
 }
 
@@ -155,25 +180,85 @@ async function sampleAsset(
     let nextTemp: number | null = null;
     let nextRx: number | null = null;
     let nextTx: number | null = null;
+    let telemetrySource: TelemetrySource = 'ping';
 
-    if (pingOk && freshAsset.asset_type !== 'periferico') {
-      if (isLocalHostTarget(freshAsset.ip_address)) {
-        const localStats = await collectLocalHostTelemetry();
-        nextCpu = localStats.cpuUsage;
-        nextMem = localStats.memoryUsage;
-        nextTemp = localStats.temperatureC;
-        nextRx = localStats.networkRxMbps;
-        nextTx = localStats.networkTxMbps;
+    if (pingOk) {
+      if (freshAsset.snmp_enabled) {
+        const snmpData = await collectSnmpTelemetry(freshAsset.id, {
+          host: freshAsset.ip_address,
+          port: freshAsset.snmp_port ?? 161,
+          community: freshAsset.snmp_community ?? 'public',
+          version: freshAsset.snmp_version ?? '2c',
+        });
+
+        if (snmpData.ok) {
+          telemetrySource = 'snmp';
+          if (freshAsset.asset_type !== 'periferico') {
+            nextCpu = snmpData.cpuUsage;
+            nextMem = snmpData.memoryUsage;
+            nextTemp = snmpData.temperatureC;
+            nextRx = snmpData.networkRxMbps;
+            nextTx = snmpData.networkTxMbps;
+          }
+          state.snmpRuntimeByAsset.set(freshAsset.id, {
+            status: 'ok',
+            sysDescr: snmpData.sysDescr,
+            uptimeSec: snmpData.uptimeSec,
+            error: null,
+            source: 'snmp',
+          });
+        } else {
+          state.snmpRuntimeByAsset.set(freshAsset.id, {
+            status: 'erro',
+            sysDescr: null,
+            uptimeSec: null,
+            error: snmpData.error ?? 'Sem resposta SNMP.',
+            source: 'ping',
+          });
+        }
       } else {
-        const remote = state.remoteTelemetryByAsset.get(freshAsset.id);
-        if (remote && Date.now() - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS) {
-          nextCpu = remote.cpuUsage;
-          nextMem = remote.memoryUsage;
-          nextTemp = remote.temperatureC;
-          nextRx = remote.networkRxMbps;
-          nextTx = remote.networkTxMbps;
+        state.snmpRuntimeByAsset.delete(freshAsset.id);
+      }
+
+      // Fallback / coleta local ou agente Python para servidores/switches sem métricas SNMP
+      if (freshAsset.asset_type !== 'periferico' && telemetrySource !== 'snmp') {
+        if (isLocalHostTarget(freshAsset.ip_address)) {
+          const localStats = await collectLocalHostTelemetry();
+          nextCpu = localStats.cpuUsage;
+          nextMem = localStats.memoryUsage;
+          nextTemp = localStats.temperatureC;
+          nextRx = localStats.networkRxMbps;
+          nextTx = localStats.networkTxMbps;
+          telemetrySource = 'local';
+        } else {
+          const remote = state.remoteTelemetryByAsset.get(freshAsset.id);
+          if (remote && Date.now() - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS) {
+            nextCpu = remote.cpuUsage;
+            nextMem = remote.memoryUsage;
+            nextTemp = remote.temperatureC;
+            nextRx = remote.networkRxMbps;
+            nextTx = remote.networkTxMbps;
+            telemetrySource = 'agente';
+          }
+        }
+        if (!freshAsset.snmp_enabled) {
+          state.snmpRuntimeByAsset.set(freshAsset.id, {
+            status: 'inativo',
+            sysDescr: null,
+            uptimeSec: null,
+            error: null,
+            source: telemetrySource,
+          });
         }
       }
+    } else if (freshAsset.snmp_enabled) {
+      state.snmpRuntimeByAsset.set(freshAsset.id, {
+        status: 'erro',
+        sysDescr: null,
+        uptimeSec: null,
+        error: 'Ativo sem resposta ICMP (offline).',
+        source: 'ping',
+      });
     }
 
     const evaluation = evaluateAssetStatus({
@@ -512,6 +597,7 @@ export function clearAssetRuntime(assetId: number): void {
   state.openIncidentByAsset.delete(assetId);
   state.lastSampledMsByAsset.delete(assetId);
   state.remoteTelemetryByAsset.delete(assetId);
+  state.snmpRuntimeByAsset.delete(assetId);
 }
 
 function sanitizeMetric(val: unknown, min: number, max: number): number | null {

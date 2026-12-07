@@ -1,7 +1,7 @@
 {
   "name": "netpulse-monitoramento",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "NetPulse Local — Monitoramento de Ativos de Rede, Descoberta ARP, Inventário e Auditoria",
   "author": "Sandro B. Siqueira",
   "type": "module",

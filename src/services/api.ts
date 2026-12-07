@@ -14,6 +14,9 @@ import type {
   NetworkAsset,
   SmtpSettingsPublic,
   SmtpSettingsUpdatePayload,
+  SnmpTestPayload,
+  SnmpTestResponse,
+  SnmpVersion,
   SystemSmtpConfigResponse,
   SystemSmtpTestPayload,
   SystemSmtpTestResponse,
@@ -164,6 +167,10 @@ export const api = {
     temp_threshold: number;
     ping_threshold_ms: number;
     grupo_id?: number | null;
+    snmp_enabled?: boolean;
+    snmp_version?: SnmpVersion;
+    snmp_community?: string;
+    snmp_port?: number;
   }): Promise<{ asset: NetworkAsset }> {
     return request<{ asset: NetworkAsset }>('/api/assets', {
       method: 'POST',
@@ -187,10 +194,21 @@ export const api = {
       ping_threshold_ms: number;
       monitoring_enabled: boolean;
       grupo_id: number | null;
+      snmp_enabled: boolean;
+      snmp_version: SnmpVersion;
+      snmp_community: string;
+      snmp_port: number;
     }>,
   ): Promise<{ asset: NetworkAsset }> {
     return request<{ asset: NetworkAsset }>(`/api/assets/${id}`, {
       method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testSnmp(payload: SnmpTestPayload): Promise<SnmpTestResponse> {
+    return request<SnmpTestResponse>('/api/snmp/test', {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   },

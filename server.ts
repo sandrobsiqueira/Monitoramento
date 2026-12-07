@@ -44,6 +44,7 @@ import {
   runArpDiscoveryScan,
   stopActiveArpScan,
 } from './src/server/arpDiscovery';
+import { collectSnmpTelemetry } from './src/server/snmpClient';
 import {
   getPublicSmtpSettings,
   normalizeSmtpSecurity,
@@ -80,6 +81,7 @@ import {
 import { buildPythonLocalScript } from './src/server/pythonAgentTemplate';
 import {
   isValidEmail,
+  isValidIpOrHost,
   normalizeMacAddress,
   validateAssetInput,
   validateUserInput,
@@ -724,6 +726,14 @@ app.post(
     }
 
     const assetType = String(body.asset_type);
+    const snmpEnabled = Boolean(body.snmp_enabled) ? 1 : 0;
+    const snmpVersion = body.snmp_version === '1' ? '1' : '2c';
+    const snmpCommunity = String(body.snmp_community ?? 'public').trim() || 'public';
+    const rawSnmpPort = Number(body.snmp_port ?? 161);
+    const snmpPort =
+      Number.isInteger(rawSnmpPort) && rawSnmpPort >= 1 && rawSnmpPort <= 65535
+        ? rawSnmpPort
+        : 161;
 
     const info = db
       .prepare(
@@ -731,8 +741,9 @@ app.post(
            name, asset_type, ip_address, mac_address, location, alert_mode, alert_email,
            check_interval_sec, cpu_threshold, temp_threshold, ping_threshold_ms,
            monitoring_enabled, status, last_ping_ms, cpu_usage, memory_usage,
-           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at, grupo_id
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?)`,
+           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at,
+           grupo_id, snmp_enabled, snmp_version, snmp_community, snmp_port
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?, ?, ?, ?, ?)`,
       )
       .run(
         String(body.name).trim(),
@@ -747,6 +758,10 @@ app.post(
         Math.min(105, Math.max(40, Math.round(Number(body.temp_threshold ?? 75)))),
         Math.min(2000, Math.max(10, Math.round(Number(body.ping_threshold_ms ?? 120)))),
         parsedGroup.value,
+        snmpEnabled,
+        snmpVersion,
+        snmpCommunity,
+        snmpPort,
       );
 
     const newId = Number(info.lastInsertRowid);
@@ -771,6 +786,10 @@ app.post(
         grupo_id: createdAsset.grupo_id ?? null,
         grupo_nome: createdAsset.grupo?.nome ?? null,
         monitoring_enabled: createdAsset.monitoring_enabled,
+        snmp_enabled: createdAsset.snmp_enabled,
+        snmp_version: createdAsset.snmp_version,
+        snmp_port: createdAsset.snmp_port,
+        snmp_community: createdAsset.snmp_enabled ? '********' : null,
       },
     });
 
@@ -845,11 +864,43 @@ app.put(
     const isPeripheral = merged.asset_type === 'periferico';
     const ipChanged = merged.ip_address.trim() !== existingRow.ip_address.trim();
 
+    const nextSnmpEnabled =
+      typeof body.snmp_enabled === 'boolean'
+        ? body.snmp_enabled
+          ? 1
+          : 0
+        : existingRow.snmp_enabled ?? 0;
+    const nextSnmpVersion =
+      body.snmp_version !== undefined
+        ? body.snmp_version === '1'
+          ? '1'
+          : '2c'
+        : existingRow.snmp_version === '1'
+          ? '1'
+          : '2c';
+    const nextSnmpCommunity =
+      body.snmp_community !== undefined
+        ? String(body.snmp_community).trim() || 'public'
+        : (existingRow.snmp_community ?? 'public');
+    const rawSnmpPort =
+      body.snmp_port !== undefined ? Number(body.snmp_port) : Number(existingRow.snmp_port ?? 161);
+    const nextSnmpPort =
+      Number.isInteger(rawSnmpPort) && rawSnmpPort >= 1 && rawSnmpPort <= 65535
+        ? rawSnmpPort
+        : 161;
+
+    const snmpChanged =
+      nextSnmpEnabled !== (existingRow.snmp_enabled ?? 0) ||
+      nextSnmpVersion !== (existingRow.snmp_version ?? '2c') ||
+      nextSnmpCommunity !== (existingRow.snmp_community ?? 'public') ||
+      nextSnmpPort !== Number(existingRow.snmp_port ?? 161);
+
     db.prepare(
       `UPDATE network_assets
        SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, alert_mode = ?,
            alert_email = ?, check_interval_sec = ?, cpu_threshold = ?, temp_threshold = ?,
            ping_threshold_ms = ?, monitoring_enabled = ?, grupo_id = ?,
+           snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?,
            cpu_usage = CASE WHEN ? = 1 THEN NULL ELSE cpu_usage END,
            memory_usage = CASE WHEN ? = 1 THEN NULL ELSE memory_usage END,
            temperature_c = CASE WHEN ? = 1 THEN NULL ELSE temperature_c END,
@@ -870,6 +921,10 @@ app.put(
       Math.min(2000, Math.max(10, Math.round(merged.ping_threshold_ms))),
       nextMonitoring,
       nextGrupoId,
+      nextSnmpEnabled,
+      nextSnmpVersion,
+      nextSnmpCommunity,
+      nextSnmpPort,
       isPeripheral ? 1 : 0,
       isPeripheral ? 1 : 0,
       isPeripheral ? 1 : 0,
@@ -895,8 +950,8 @@ app.put(
       assetId,
     );
 
-    if (ipChanged) {
-      clearAssetRuntime(assetId);
+    if (ipChanged || snmpChanged) {
+      if (ipChanged) clearAssetRuntime(assetId);
       await probeAssetImmediate(assetId, { suppressAlerts: true });
     }
 
@@ -918,6 +973,10 @@ app.put(
         grupo_id: existingAsset.grupo_id ?? null,
         grupo_nome: existingAsset.grupo?.nome ?? null,
         monitoring_enabled: existingAsset.monitoring_enabled,
+        snmp_enabled: existingAsset.snmp_enabled,
+        snmp_version: existingAsset.snmp_version,
+        snmp_port: existingAsset.snmp_port,
+        snmp_community: existingAsset.snmp_enabled ? '********' : null,
       },
       dados_novos: {
         id: updatedAsset.id,
@@ -929,6 +988,10 @@ app.put(
         grupo_id: updatedAsset.grupo_id ?? null,
         grupo_nome: updatedAsset.grupo?.nome ?? null,
         monitoring_enabled: updatedAsset.monitoring_enabled,
+        snmp_enabled: updatedAsset.snmp_enabled,
+        snmp_version: updatedAsset.snmp_version,
+        snmp_port: updatedAsset.snmp_port,
+        snmp_community: updatedAsset.snmp_enabled ? '********' : null,
       },
     });
 
@@ -978,6 +1041,53 @@ app.delete(
 );
 
 // ---------- MONITORING & TELEMETRY ROUTES ----------
+
+app.post(
+  '/api/snmp/test',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body ?? {};
+    const host = String(body.ip_address ?? '').trim();
+    if (!isValidIpOrHost(host)) {
+      res.status(400).json({ ok: false, error: 'Informe um endereço IP ou hostname válido.' });
+      return;
+    }
+
+    const version = body.snmp_version === '1' ? '1' : '2c';
+    const community = String(body.snmp_community ?? 'public').trim() || 'public';
+    const rawPort = Number(body.snmp_port ?? 161);
+    const port =
+      Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 161;
+
+    const result = await collectSnmpTelemetry(null, {
+      host,
+      port,
+      community,
+      version,
+    });
+
+    if (!result.ok) {
+      res.status(502).json({
+        ok: false,
+        error: result.error ?? 'Falha ao consultar o dispositivo via SNMP.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      sys_name: result.sysName,
+      sys_descr: result.sysDescr,
+      uptime_sec: result.uptimeSec,
+      cpu_usage: result.cpuUsage,
+      memory_usage: result.memoryUsage,
+      temperature_c: result.temperatureC,
+      network_rx_mbps: result.networkRxMbps,
+      network_tx_mbps: result.networkTxMbps,
+    });
+  },
+);
 
 function buildMonitoringSnapshot(grupoFilter?: string) {
   const rows = queryNetworkAssets(grupoFilter);

@@ -6,6 +6,12 @@ export type AlertMode = 'tela' | 'email' | 'ambos';
 
 export type AssetStatus = 'online' | 'alerta' | 'offline';
 
+export type SnmpVersion = '1' | '2c';
+
+export type SnmpRuntimeStatus = 'inativo' | 'ok' | 'erro';
+
+export type TelemetrySource = 'snmp' | 'local' | 'agente' | 'ping';
+
 export interface UserRecord {
   id: number;
   login_id: string;
@@ -94,6 +100,35 @@ export interface NetworkAsset {
   mac_address?: string | null;
   grupo_id?: number | null;
   grupo?: AssetGroupSummary | null;
+  snmp_enabled?: boolean;
+  snmp_version?: SnmpVersion;
+  snmp_community?: string;
+  snmp_port?: number;
+  snmp_status?: SnmpRuntimeStatus;
+  snmp_sys_descr?: string | null;
+  snmp_uptime_sec?: number | null;
+  snmp_error?: string | null;
+  telemetry_source?: TelemetrySource;
+}
+
+export interface SnmpTestPayload {
+  ip_address: string;
+  snmp_version: SnmpVersion;
+  snmp_community: string;
+  snmp_port: number;
+}
+
+export interface SnmpTestResponse {
+  ok: boolean;
+  sys_name?: string | null;
+  sys_descr?: string | null;
+  uptime_sec?: number | null;
+  cpu_usage?: number | null;
+  memory_usage?: number | null;
+  temperature_c?: number | null;
+  network_rx_mbps?: number | null;
+  network_tx_mbps?: number | null;
+  error?: string;
 }
 
 export interface TelemetryPoint {

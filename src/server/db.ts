@@ -188,6 +188,18 @@ export function initDatabase(): void {
   if (!netCols.some((c) => c.name === 'mac_address')) {
     db.exec('ALTER TABLE network_assets ADD COLUMN mac_address TEXT');
   }
+  if (!netCols.some((c) => c.name === 'snmp_enabled')) {
+    db.exec('ALTER TABLE network_assets ADD COLUMN snmp_enabled INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!netCols.some((c) => c.name === 'snmp_version')) {
+    db.exec("ALTER TABLE network_assets ADD COLUMN snmp_version TEXT NOT NULL DEFAULT '2c'");
+  }
+  if (!netCols.some((c) => c.name === 'snmp_community')) {
+    db.exec("ALTER TABLE network_assets ADD COLUMN snmp_community TEXT NOT NULL DEFAULT 'public'");
+  }
+  if (!netCols.some((c) => c.name === 'snmp_port')) {
+    db.exec('ALTER TABLE network_assets ADD COLUMN snmp_port INTEGER NOT NULL DEFAULT 161');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_network_assets_grupo ON network_assets(grupo_id)');
 
   const groupCols = db.prepare('PRAGMA table_info(grupos_ativos)').all() as Array<{ name: string }>;
@@ -528,6 +540,10 @@ export interface RawAssetRow {
   grupo_nome?: string | null;
   grupo_cor?: string | null;
   grupo_icone?: string | null;
+  snmp_enabled?: number;
+  snmp_version?: string | null;
+  snmp_community?: string | null;
+  snmp_port?: number | null;
 }
 
 export function mapAssetRow(row: RawAssetRow): NetworkAsset {
@@ -571,6 +587,13 @@ export function mapAssetRow(row: RawAssetRow): NetworkAsset {
     mac_address: normalizedMac,
     grupo_id: row.grupo_id ?? null,
     grupo,
+    snmp_enabled: Boolean(row.snmp_enabled),
+    snmp_version: row.snmp_version === '1' ? '1' : '2c',
+    snmp_community: (row.snmp_community ?? '').trim() || 'public',
+    snmp_port:
+      row.snmp_port && Number.isInteger(row.snmp_port) && row.snmp_port >= 1 && row.snmp_port <= 65535
+        ? row.snmp_port
+        : 161,
   };
 }
 
