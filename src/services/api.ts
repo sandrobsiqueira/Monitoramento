@@ -1,12 +1,38 @@
 import type {
+  ArpScanResult,
+  AssetGroup,
+  AssetGroupPayload,
+  AuditLogListResponse,
   AuthSessionResponse,
   AuthStatusResponse,
+  CloudActivationCode,
+  CloudActivationCodeCreatedResponse,
+  CloudClient,
+  CloudClientPayload,
+  CloudInstallation,
+  CloudOverviewResponse,
+  CloudRemoteAsset,
+  CloudRemoteIncident,
+  CloudRemoteTelemetryPoint,
   EmailOutboxItem,
+  HostHardwareResponse,
+  HostHardwareSnapshot,
   IncidentLog,
+  InventoryAsset,
+  InventoryAssetPayload,
+  LocalAgentStatusResponse,
+  LocalSubnetOption,
   MonitoringSnapshotResponse,
   NetworkAsset,
   SmtpSettingsPublic,
   SmtpSettingsUpdatePayload,
+  SnmpTestPayload,
+  SnmpTestResponse,
+  SnmpVersion,
+  SystemSmtpConfigResponse,
+  SystemSmtpTestPayload,
+  SystemSmtpTestResponse,
+  SystemSmtpUpdatePayload,
   TelemetryPoint,
   UserRecord,
 } from '../types/models';
@@ -66,6 +92,12 @@ export const api = {
     return request<AuthSessionResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  createClientSession(): Promise<AuthSessionResponse> {
+    return request<AuthSessionResponse>('/api/auth/client-session', {
+      method: 'POST',
     });
   },
 
@@ -135,14 +167,16 @@ export const api = {
   },
 
   // Assets
-  listAssets(): Promise<{ assets: NetworkAsset[] }> {
-    return request<{ assets: NetworkAsset[] }>('/api/assets');
+  listAssets(grupoId?: string): Promise<{ assets: NetworkAsset[] }> {
+    const qs = grupoId && grupoId !== 'todos' ? `?grupo_id=${encodeURIComponent(grupoId)}` : '';
+    return request<{ assets: NetworkAsset[] }>(`/api/assets${qs}`);
   },
 
   createAsset(payload: {
     name: string;
     asset_type: string;
     ip_address: string;
+    mac_address?: string | null;
     location: string;
     alert_mode: string;
     alert_email: string;
@@ -150,6 +184,11 @@ export const api = {
     cpu_threshold: number;
     temp_threshold: number;
     ping_threshold_ms: number;
+    grupo_id?: number | null;
+    snmp_enabled?: boolean;
+    snmp_version?: SnmpVersion;
+    snmp_community?: string;
+    snmp_port?: number;
   }): Promise<{ asset: NetworkAsset }> {
     return request<{ asset: NetworkAsset }>('/api/assets', {
       method: 'POST',
@@ -163,6 +202,7 @@ export const api = {
       name: string;
       asset_type: string;
       ip_address: string;
+      mac_address: string | null;
       location: string;
       alert_mode: string;
       alert_email: string;
@@ -171,10 +211,22 @@ export const api = {
       temp_threshold: number;
       ping_threshold_ms: number;
       monitoring_enabled: boolean;
+      grupo_id: number | null;
+      snmp_enabled: boolean;
+      snmp_version: SnmpVersion;
+      snmp_community: string;
+      snmp_port: number;
     }>,
   ): Promise<{ asset: NetworkAsset }> {
     return request<{ asset: NetworkAsset }>(`/api/assets/${id}`, {
       method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testSnmp(payload: SnmpTestPayload): Promise<SnmpTestResponse> {
+    return request<SnmpTestResponse>('/api/snmp/test', {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   },
@@ -289,6 +341,146 @@ export const api = {
     );
   },
 
+  // Configurações do Sistema — SMTP
+  getSystemSmtpConfig(): Promise<SystemSmtpConfigResponse> {
+    return request<SystemSmtpConfigResponse>('/api/configuracoes/smtp');
+  },
+
+  saveSystemSmtpConfig(
+    payload: SystemSmtpUpdatePayload,
+  ): Promise<SystemSmtpConfigResponse & { message: string }> {
+    return request<SystemSmtpConfigResponse & { message: string }>('/api/configuracoes/smtp', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testSystemSmtpConfig(payload: SystemSmtpTestPayload): Promise<SystemSmtpTestResponse> {
+    return request<SystemSmtpTestResponse>('/api/configuracoes/smtp/testar', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // ARP Discovery & Inventory
+  getDiscoverySubnets(): Promise<{
+    subnets: LocalSubnetOption[];
+    defaultSubnet: string;
+  }> {
+    return request<{ subnets: LocalSubnetOption[]; defaultSubnet: string }>(
+      '/api/discovery/subnets',
+    );
+  },
+
+  getLastDiscoveryScan(): Promise<{ result: ArpScanResult | null }> {
+    return request<{ result: ArpScanResult | null }>('/api/discovery/last');
+  },
+
+  runArpScan(subnet?: string, signal?: AbortSignal): Promise<ArpScanResult> {
+    return request<ArpScanResult>('/api/discovery/scan', {
+      method: 'POST',
+      body: JSON.stringify({ subnet }),
+      signal,
+    });
+  },
+
+  stopArpScan(): Promise<{
+    stopped: boolean;
+    wasRunning: boolean;
+    result: ArpScanResult | null;
+  }> {
+    return request<{
+      stopped: boolean;
+      wasRunning: boolean;
+      result: ArpScanResult | null;
+    }>('/api/discovery/stop', {
+      method: 'POST',
+    });
+  },
+
+  clearDiscoveryResults(): Promise<{ cleared: boolean }> {
+    return request<{ cleared: boolean }>('/api/discovery/clear', {
+      method: 'POST',
+    });
+  },
+
+  listInventory(grupoId?: string): Promise<{ assets: InventoryAsset[] }> {
+    const qs = grupoId && grupoId !== 'todos' ? `?grupo_id=${encodeURIComponent(grupoId)}` : '';
+    return request<{ assets: InventoryAsset[] }>(`/api/inventory${qs}`);
+  },
+
+  // Asset Groups
+  listGroups(): Promise<{ groups: AssetGroup[] }> {
+    return request<{ groups: AssetGroup[] }>('/api/groups');
+  },
+
+  createGroup(payload: AssetGroupPayload): Promise<{ group: AssetGroup }> {
+    return request<{ group: AssetGroup }>('/api/groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateGroup(id: number, payload: Partial<AssetGroupPayload>): Promise<{ group: AssetGroup }> {
+    return request<{ group: AssetGroup }>(`/api/groups/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteGroup(id: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/groups/${id}`, { method: 'DELETE' });
+  },
+
+  // Audit Logs (read-only)
+  listAuditLogs(params?: {
+    entidade?: string;
+    acao?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<AuditLogListResponse> {
+    const qs = new URLSearchParams();
+    if (params?.entidade && params.entidade !== 'todas') qs.set('entidade', params.entidade);
+    if (params?.acao && params.acao !== 'todas') qs.set('acao', params.acao);
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<AuditLogListResponse>(`/api/audit${suffix}`);
+  },
+
+  createInventoryAsset(payload: InventoryAssetPayload): Promise<{ asset: InventoryAsset }> {
+    return request<{ asset: InventoryAsset }>('/api/inventory', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateInventoryAsset(
+    id: number,
+    payload: Partial<InventoryAssetPayload>,
+  ): Promise<{ asset: InventoryAsset }> {
+    return request<{ asset: InventoryAsset }>(`/api/inventory/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteInventoryAsset(
+    id: number,
+    removeMonitoring = false,
+  ): Promise<{ deleted: boolean }> {
+    const qs = removeMonitoring ? '?removeMonitoring=true' : '';
+    return request<{ deleted: boolean }>(`/api/inventory/${id}${qs}`, {
+      method: 'DELETE',
+    });
+  },
+
   async downloadPythonAgent(): Promise<string> {
     const headers = new Headers();
     if (authToken) {
@@ -299,5 +491,233 @@ export const api = {
       throw new Error('Não foi possível exportar o agente Python local.');
     }
     return res.text();
+  },
+
+  // ============================================================
+  // NETPULSE 2.0 — AGENTE LOCAL DE SINCRONIZAÇÃO CLOUD
+  // ============================================================
+
+  getLocalAgentStatus(): Promise<LocalAgentStatusResponse> {
+    return request<LocalAgentStatusResponse>('/api/agent/status');
+  },
+
+  activateLocalAgent(payload: {
+    cloud_url: string;
+    activation_code: string;
+    installation_name?: string;
+    allow_lan_http?: boolean;
+  }): Promise<{ status: LocalAgentStatusResponse; message: string }> {
+    return request<{ status: LocalAgentStatusResponse; message: string }>('/api/agent/activate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  syncLocalAgentNow(): Promise<{ status: LocalAgentStatusResponse }> {
+    return request<{ status: LocalAgentStatusResponse }>('/api/agent/sync-now', {
+      method: 'POST',
+    });
+  },
+
+  updateLocalAgentSettings(payload: {
+    enabled?: boolean;
+    sync_interval_sec?: number;
+  }): Promise<{ status: LocalAgentStatusResponse }> {
+    return request<{ status: LocalAgentStatusResponse }>('/api/agent/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  disconnectLocalAgent(): Promise<{ status: LocalAgentStatusResponse; message: string }> {
+    return request<{ status: LocalAgentStatusResponse; message: string }>(
+      '/api/agent/disconnect',
+      { method: 'POST' },
+    );
+  },
+
+  // ============================================================
+  // NETPULSE 2.0 — NETPULSE CLOUD (MULTI-TENANT CENTRAL)
+  // ============================================================
+
+  getCloudOverview(): Promise<CloudOverviewResponse> {
+    return request<CloudOverviewResponse>('/api/cloud/overview');
+  },
+
+  listCloudClients(): Promise<{ clients: CloudClient[] }> {
+    return request<{ clients: CloudClient[] }>('/api/cloud/clients');
+  },
+
+  createCloudClient(payload: CloudClientPayload): Promise<{ client: CloudClient }> {
+    return request<{ client: CloudClient }>('/api/cloud/clients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCloudClient(
+    id: number,
+    payload: Partial<CloudClientPayload>,
+  ): Promise<{ client: CloudClient }> {
+    return request<{ client: CloudClient }>(`/api/cloud/clients/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCloudClientAssets(
+    clientId: number,
+  ): Promise<{ deleted_count: number; client: CloudClient }> {
+    return request<{ deleted_count: number; client: CloudClient }>(
+      `/api/cloud/clients/${clientId}/assets`,
+      {
+        method: 'DELETE',
+      },
+    );
+  },
+
+  deleteCloudClient(id: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/cloud/clients/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listCloudActivationCodes(clientId?: number): Promise<{ codes: CloudActivationCode[] }> {
+    const qs = clientId ? `?client_id=${clientId}` : '';
+    return request<{ codes: CloudActivationCode[] }>(`/api/cloud/activation-codes${qs}`);
+  },
+
+  createCloudActivationCode(
+    clientId: number,
+    payload: { installation_name?: string; expires_in_hours?: number },
+  ): Promise<CloudActivationCodeCreatedResponse> {
+    return request<CloudActivationCodeCreatedResponse>(
+      `/api/cloud/clients/${clientId}/activation-codes`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  revokeCloudActivationCode(codeId: number): Promise<{ revoked: boolean }> {
+    return request<{ revoked: boolean }>(`/api/cloud/activation-codes/${codeId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listCloudInstallations(clientId?: number): Promise<{ installations: CloudInstallation[] }> {
+    const qs = clientId ? `?client_id=${clientId}` : '';
+    return request<{ installations: CloudInstallation[] }>(`/api/cloud/installations${qs}`);
+  },
+
+  updateCloudInstallation(
+    id: number,
+    nome: string,
+  ): Promise<{ installation: CloudInstallation }> {
+    return request<{ installation: CloudInstallation }>(`/api/cloud/installations/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ nome }),
+    });
+  },
+
+  revokeCloudInstallation(id: number): Promise<{ revoked: boolean }> {
+    return request<{ revoked: boolean }>(`/api/cloud/installations/${id}/revoke`, {
+      method: 'POST',
+    });
+  },
+
+  deleteCloudInstallation(id: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/cloud/installations/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listCloudRemoteAssets(params?: {
+    clientId?: number;
+    installationId?: number;
+    grupo?: string;
+    assetType?: string;
+    status?: string;
+    search?: string;
+  }): Promise<{ assets: CloudRemoteAsset[] }> {
+    const qs = new URLSearchParams();
+    if (params?.clientId) qs.set('client_id', String(params.clientId));
+    if (params?.installationId) qs.set('installation_id', String(params.installationId));
+    if (params?.grupo && params.grupo !== 'todos') qs.set('grupo', params.grupo);
+    if (params?.assetType && params.assetType !== 'todos') qs.set('asset_type', params.assetType);
+    if (params?.status && params.status !== 'todos') qs.set('status', params.status);
+    if (params?.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ assets: CloudRemoteAsset[] }>(`/api/cloud/assets${suffix}`);
+  },
+
+  getCloudRemoteAssetTelemetry(
+    remoteAssetId: number,
+    limit = 60,
+  ): Promise<{ asset: CloudRemoteAsset; points: CloudRemoteTelemetryPoint[] }> {
+    return request<{ asset: CloudRemoteAsset; points: CloudRemoteTelemetryPoint[] }>(
+      `/api/cloud/assets/${remoteAssetId}/telemetry?limit=${limit}`,
+    );
+  },
+
+  deleteCloudRemoteAsset(remoteAssetId: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/cloud/assets/${remoteAssetId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listCloudRemoteIncidents(params?: {
+    clientId?: number;
+    installationId?: number;
+    severity?: string;
+    eventType?: string;
+    search?: string;
+    limit?: number;
+  }): Promise<{ incidents: CloudRemoteIncident[] }> {
+    const qs = new URLSearchParams();
+    if (params?.clientId) qs.set('client_id', String(params.clientId));
+    if (params?.installationId) qs.set('installation_id', String(params.installationId));
+    if (params?.severity && params.severity !== 'todas') qs.set('severity', params.severity);
+    if (params?.eventType && params.eventType !== 'todos') qs.set('event_type', params.eventType);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ incidents: CloudRemoteIncident[] }>(`/api/cloud/incidents${suffix}`);
+  },
+
+  getUserCloudClients(userId: number): Promise<{ client_ids: number[] }> {
+    return request<{ client_ids: number[] }>(`/api/cloud/users/${userId}/clients`);
+  },
+
+  getCloudInstallationHardware(installationId: number): Promise<{
+    installation: {
+      id: number;
+      nome: string;
+      client_id: number;
+      client_name: string;
+      agent_version: string;
+    };
+    hardware: HostHardwareSnapshot | null;
+    updated_at: string | null;
+  }> {
+    return request(`/api/cloud/installations/${installationId}/hardware`);
+  },
+
+  getHostHardware(): Promise<HostHardwareResponse> {
+    return request<HostHardwareResponse>('/api/host/hardware');
+  },
+
+  refreshHostHardware(): Promise<HostHardwareResponse> {
+    return request<HostHardwareResponse>('/api/host/hardware/refresh', {
+      method: 'POST',
+    });
+  },
+
+  setUserCloudClients(userId: number, clientIds: number[]): Promise<{ client_ids: number[] }> {
+    return request<{ client_ids: number[] }>(`/api/cloud/users/${userId}/clients`, {
+      method: 'PUT',
+      body: JSON.stringify({ client_ids: clientIds }),
+    });
   },
 };

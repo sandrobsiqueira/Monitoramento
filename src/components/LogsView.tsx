@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   Settings2,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   AssetType,
@@ -21,6 +22,7 @@ import type {
   UserRole,
 } from '../types/models';
 import { api } from '../services/api';
+import { AuditLogsPanel } from './AuditLogsPanel';
 import {
   alertModeLabel,
   assetTypeLabel,
@@ -85,7 +87,7 @@ const SMTP_PRESETS: SmtpPreset[] = [
 ];
 
 export function LogsView({ userRole }: LogsViewProps) {
-  const [tab, setTab] = useState<'incidents' | 'emails'>('incidents');
+  const [tab, setTab] = useState<'incidents' | 'emails' | 'audit'>('incidents');
   const [logs, setLogs] = useState<IncidentLog[]>([]);
   const [emails, setEmails] = useState<EmailOutboxItem[]>([]);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
@@ -360,6 +362,18 @@ export function LogsView({ userRole }: LogsViewProps) {
               <span>Alertas e E-mails ({emails.length})</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setTab('audit')}
+            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${tab === 'audit'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+              }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Auditoria</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -905,6 +919,8 @@ export function LogsView({ userRole }: LogsViewProps) {
           </div>
         </div>
       )}
+
+      {tab === 'audit' && <AuditLogsPanel />}
     </div>
   );
 }

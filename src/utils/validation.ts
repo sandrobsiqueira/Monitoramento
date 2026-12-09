@@ -257,6 +257,56 @@ export function formatDuration(seconds: number | null): string {
   return `${hours}h ${remMins}m`;
 }
 
+export function isValidMacAddress(value: string): boolean {
+  const cleaned = value.trim().replace(/[-.]/g, ':').toUpperCase();
+  return /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleaned);
+}
+
+export function normalizeMacAddress(value: string): string | null {
+  const trimmed = value.trim();
+  const hexOnly = trimmed.replace(/[:\-.\s]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(hexOnly)) return null;
+  return hexOnly.match(/.{2}/g)!.join(':');
+}
+
+export function isValidCidrSubnet(value: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(value.trim());
+  if (!match) return false;
+  const octets = match.slice(1, 5).map(Number);
+  const prefix = Number(match[5]);
+  if (!octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+  return Number.isInteger(prefix) && prefix >= 8 && prefix <= 30;
+}
+
+export function validateInventoryInput(payload: {
+  nome: string;
+  ip_address: string;
+  mac_address: string;
+  fabricante: string;
+  localizacao: string;
+  asset_type?: string;
+}): string | null {
+  if (!payload.nome || payload.nome.trim().length < 2) {
+    return 'Informe o nome de identificação do ativo (mínimo 2 caracteres).';
+  }
+  if (!isValidIpOrHost(payload.ip_address || '')) {
+    return 'Endereço IP inválido (ex.: 192.168.1.10).';
+  }
+  if (!normalizeMacAddress(payload.mac_address || '')) {
+    return 'Endereço MAC inválido (formato esperado: AA:BB:CC:DD:EE:FF).';
+  }
+  if (!payload.fabricante || payload.fabricante.trim().length < 2) {
+    return 'Informe o fabricante do equipamento (ou mantenha o valor detectado).';
+  }
+  if (!payload.localizacao || payload.localizacao.trim().length < 2) {
+    return 'Informe a localização física ou setor onde o ativo está instalado.';
+  }
+  if (payload.asset_type && !VALID_ASSET_TYPES.includes(payload.asset_type as AssetType)) {
+    return 'Tipo de ativo inválido (Servidor, Switch ou Periférico).';
+  }
+  return null;
+}
+
 export function escapeCsvCell(value: string | number | boolean | null | undefined): string {
   if (value === null || value === undefined) return '""';
   const raw = String(value);

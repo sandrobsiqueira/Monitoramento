@@ -27,6 +27,16 @@ interface AssetDetailDrawerProps {
   onClose: () => void;
 }
 
+function formatDiskCapacity(gb: number | null | undefined): string {
+  if (gb === null || gb === undefined || !Number.isFinite(gb) || gb < 0) return '—';
+  if (gb >= 1000) {
+    const tb = gb / 1024;
+    const formatted = tb >= 10 ? Math.round(tb).toString() : tb.toFixed(1).replace(/\.0$/, '');
+    return `${formatted}TB`;
+  }
+  return `${Math.round(gb)}GB`;
+}
+
 export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerProps) {
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
   const [logs, setLogs] = useState<IncidentLog[]>([]);
@@ -107,10 +117,39 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
 
         <div className="p-5 sm:p-6 space-y-6">
           {/* Asset Configuration Summary */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-5 border-b border-slate-200 text-sm">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pb-5 border-b border-slate-200 text-sm">
             <div>
               <p className="text-xs text-slate-500">Estado Atual</p>
               <p className="mt-1 font-semibold text-slate-900">{statusLabel(asset.status)}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Disk (U/T)</p>
+              <p
+                className={`mt-1 font-mono text-xs font-semibold tabular-nums ${
+                  asset.disk_status === 'critico'
+                    ? 'text-red-600'
+                    : asset.disk_status === 'alerta'
+                      ? 'text-amber-600'
+                      : 'text-slate-900'
+                }`}
+              >
+                {asset.disk_usage_pct !== null && asset.disk_usage_pct !== undefined
+                  ? `${asset.disk_usage_pct.toFixed(1)}% ocupado`
+                  : '—'}
+              </p>
+              {asset.disk_total_gb !== null && asset.disk_total_gb !== undefined && (
+                <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                  Total: {formatDiskCapacity(asset.disk_total_gb)} · Livre:{' '}
+                  <span className="text-emerald-600 font-medium">
+                    {formatDiskCapacity(
+                      asset.disk_free_gb ??
+                        (asset.disk_used_gb !== null && asset.disk_used_gb !== undefined
+                          ? Math.max(0, asset.disk_total_gb - asset.disk_used_gb)
+                          : null),
+                    )}
+                  </span>
+                </p>
+              )}
             </div>
             <div>
               <p className="text-xs text-slate-500">Perda de Pacotes</p>
@@ -138,10 +177,10 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
             <>
               {!isPeripheral && (
                 <>
-                  {/* Chart 1: CPU & Memória */}
+                  {/* Chart 1: CPU, Memória & HD */}
                   <div>
                     <h3 className="font-display text-sm font-semibold text-slate-900">
-                      Uso de CPU e Memória (%)
+                      Uso de CPU, Memória e HD (%)
                     </h3>
                     <div className="mt-3 h-48 w-full">
                       <ResponsiveContainer width="100%" height="100%">
@@ -167,6 +206,16 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
                             stroke="#14b8a6"
                             fill={isDark ? '#0f766e' : '#ccfbf1'}
                             fillOpacity={isDark ? 0.25 : 0.4}
+                            strokeWidth={2}
+                            connectNulls={false}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="disk_usage_pct"
+                            name="HD (%)"
+                            stroke="#f59e0b"
+                            fill={isDark ? '#b45309' : '#fef3c7'}
+                            fillOpacity={isDark ? 0.2 : 0.35}
                             strokeWidth={2}
                             connectNulls={false}
                           />

@@ -5,6 +5,7 @@ import {
   Cpu,
   HardDrive,
   Mail,
+  MemoryStick,
   Monitor,
   Pause,
   Play,
@@ -20,8 +21,8 @@ import {
 } from 'lucide-react';
 import type {
   ActiveScreenAlert,
+  AssetGroup,
   AssetStatus,
-  AssetType,
   MonitoringSnapshotResponse,
   NetworkAsset,
   UserRole,
@@ -33,9 +34,11 @@ import {
   getAssetStatusDisplay,
   statusLabel,
 } from '../utils/validation';
+import { GroupBadge, GroupIcon, GroupSelect } from './GroupIcon';
 
 interface MonitoringViewProps {
   snapshot: MonitoringSnapshotResponse | null;
+  groups: AssetGroup[];
   loading: boolean;
   userRole: UserRole;
   onRefresh: () => Promise<void>;
@@ -46,8 +49,6 @@ interface MonitoringViewProps {
   onSelectAsset: (asset: NetworkAsset) => void;
   onGoToAssets: () => void;
 }
-
-type FilterKey = 'todos' | AssetType | 'falhas';
 
 function formatMetric(value: number | null, suffix: string): string {
   if (value === null || !Number.isFinite(value)) return '—';
@@ -62,6 +63,16 @@ function formatBandwidth(mbps: number | null): string {
   return `${kbps} Kbps`;
 }
 
+function formatDiskCapacity(gb: number | null | undefined): string {
+  if (gb === null || gb === undefined || !Number.isFinite(gb) || gb < 0) return '—';
+  if (gb >= 1000) {
+    const tb = gb / 1024;
+    const formatted = tb >= 10 ? Math.round(tb).toString() : tb.toFixed(1).replace(/\.0$/, '');
+    return `${formatted}TB`;
+  }
+  return `${Math.round(gb)}GB`;
+}
+
 function formatLastChecked(iso: string | null): string {
   if (!iso) return 'Aguardando verificação';
   const d = new Date(iso);
@@ -71,6 +82,18 @@ function formatLastChecked(iso: string | null): string {
     minute: '2-digit',
     second: '2-digit',
   });
+}
+
+function formatUptime(seconds: number | null | undefined): string | null {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return null;
+  }
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
 }
 
 function AssetStatusIcon({
@@ -113,6 +136,7 @@ function AssetStatusIcon({
 
 export function MonitoringView({
   snapshot,
+  groups,
   loading,
   userRole,
   onRefresh,
@@ -123,20 +147,46 @@ export function MonitoringView({
   onSelectAsset,
   onGoToAssets,
 }: MonitoringViewProps) {
-  const [filter, setFilter] = useState<FilterKey>('todos');
+  const [onlyFaults, setOnlyFaults] = useState(false);
+  const [groupFilter, setGroupFilter] = useState<string>('todos');
   const [search, setSearch] = useState('');
   const [busyAssetId, setBusyAssetId] = useState<number | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
   const canOperate = canManageAssets(userRole);
 
+  const selectedGroup = useMemo(
+    () => groups.find((g) => String(g.id) === groupFilter) ?? null,
+    [groups, groupFilter],
+  );
+
+  React.useEffect(() => {
+    if (groupFilter !== 'todos' && groupFilter !== 'sem_grupo' && !selectedGroup) {
+      setGroupFilter('todos');
+    }
+  }, [groupFilter, selectedGroup]);
+
+  const allAssets = snapshot?.assets ?? [];
+
+  const selectedGroupAssetCount = useMemo(() => {
+    if (groupFilter === 'sem_grupo') return allAssets.filter((a) => !a.grupo_id).length;
+    if (selectedGroup) return allAssets.filter((a) => a.grupo_id === selectedGroup.id).length;
+    return allAssets.length;
+  }, [allAssets, groupFilter, selectedGroup]);
+
+  const faultCount = useMemo(
+    () => allAssets.filter((a) => a.status !== 'online').length,
+    [allAssets],
+  );
+
   const filteredAssets = useMemo(() => {
-    const list = snapshot?.assets ?? [];
     const q = search.trim().toLowerCase();
-    return list.filter((asset) => {
-      if (filter === 'falhas' && asset.status === 'online') return false;
+    return allAssets.filter((asset) => {
+      if (onlyFaults && asset.status === 'online') return false;
+      if (groupFilter === 'sem_grupo' && asset.grupo_id) return false;
       if (
-        (filter === 'servidor' || filter === 'switch' || filter === 'periferico') &&
-        asset.asset_type !== filter
+        groupFilter !== 'todos' &&
+        groupFilter !== 'sem_grupo' &&
+        String(asset.grupo_id ?? '') !== groupFilter
       ) {
         return false;
       }
@@ -144,10 +194,11 @@ export function MonitoringView({
       return (
         asset.name.toLowerCase().includes(q) ||
         asset.ip_address.toLowerCase().includes(q) ||
-        asset.location.toLowerCase().includes(q)
+        asset.location.toLowerCase().includes(q) ||
+        (asset.grupo?.nome.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [snapshot, filter, search]);
+  }, [allAssets, onlyFaults, groupFilter, search]);
 
   const telemetryAssets = filteredAssets.filter((a) => a.asset_type !== 'periferico');
   const peripheralAssets = filteredAssets.filter((a) => a.asset_type === 'periferico');
@@ -291,33 +342,105 @@ export function MonitoringView({
 
       {/* Interactive Toolbar: Filters, Search, and Engine Controls */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-nowrap overflow-x-auto max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-          {(
-            [
-              ['todos', 'Todos'],
-              ['servidor', 'Servidores'],
-              ['switch', 'Switches'],
-              ['periferico', 'Periféricos'],
-              ['falhas', 'Com Falha'],
-            ] as Array<[FilterKey, string]>
-          ).map(([key, label]) => (
+        <div
+          role="tablist"
+          aria-label="Grupo selecionado no monitoramento"
+          className="flex flex-nowrap overflow-x-auto max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg self-start"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={groupFilter === 'todos' && !onlyFaults}
+            onClick={() => {
+              setGroupFilter('todos');
+              setOnlyFaults(false);
+            }}
+            className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+              groupFilter === 'todos' && !onlyFaults
+                ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span>Todos</span>
+            <span className="text-[11px] font-mono tabular-nums opacity-70">({allAssets.length})</span>
+          </button>
+
+          {groupFilter === 'sem_grupo' && (
             <button
-              key={key}
               type="button"
-              onClick={() => setFilter(key)}
-              className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                filter === key
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+              role="tab"
+              aria-selected={!onlyFaults}
+              onClick={() => setOnlyFaults(false)}
+              className={`min-h-[36px] px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                !onlyFaults
+                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                  : 'text-slate-600 hover:text-slate-900 font-medium'
               }`}
             >
-              {label}
+              <span>Sem grupo</span>
+              <span className="text-[11px] font-mono tabular-nums opacity-70">
+                ({selectedGroupAssetCount})
+              </span>
             </button>
-          ))}
+          )}
+
+          {selectedGroup && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!onlyFaults}
+              onClick={() => setOnlyFaults(false)}
+              className={`min-h-[36px] px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                !onlyFaults
+                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                  : 'text-slate-600 hover:text-slate-900 font-medium'
+              }`}
+            >
+              <GroupIcon
+                icone={selectedGroup.icone}
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: selectedGroup.cor || '#0284c7' }}
+              />
+              <span>{selectedGroup.nome}</span>
+              <span className="text-[11px] font-mono tabular-nums opacity-70">
+                ({selectedGroupAssetCount})
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={onlyFaults}
+            onClick={() => setOnlyFaults((prev) => !prev)}
+            className={`min-h-[36px] px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+              onlyFaults
+                ? 'bg-white text-red-600 shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-slate-900 font-medium'
+            }`}
+          >
+            <span>Com Falha</span>
+            <span className="text-[11px] font-mono tabular-nums opacity-75">({faultCount})</span>
+          </button>
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="relative flex-1 sm:w-64">
+          <GroupSelect
+            ariaLabel="Filtrar monitoramento por grupo"
+            value={groupFilter}
+            onChange={(next) => {
+              setGroupFilter(next);
+              setOnlyFaults(false);
+            }}
+            groups={groups}
+            includeAllOption
+            allLabel="Todos os grupos"
+            noneValue="sem_grupo"
+            noneLabel="Sem grupo"
+            className="sm:min-w-[185px]"
+          />
+
+          <div className="relative flex-1 sm:w-56">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -428,7 +551,7 @@ export function MonitoringView({
               Servidores e Switches — Telemetria Completa
             </h2>
             <p className="text-xs text-slate-500">
-              Clique em um ativo para abrir gráficos ao vivo de CPU, memória, temperatura, rede e ping
+              Clique em um ativo para abrir gráficos ao vivo de CPU, memória, HD, temperatura, rede e ping
             </p>
           </div>
 
@@ -453,12 +576,29 @@ export function MonitoringView({
                     <div className="flex items-start gap-3 min-w-0">
                       <AssetStatusIcon status={asset.status} size="md" />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <GroupBadge group={asset.grupo} size="xs" emptyVariant="pill" />
                           <span>{assetTypeLabel(asset.asset_type)}</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-slate-700">{asset.ip_address}</span>
                           <span aria-hidden="true">·</span>
                           <span className="truncate">{asset.location}</span>
+                          {asset.snmp_enabled && (
+                            <span
+                              title={
+                                asset.snmp_status === 'ok'
+                                  ? asset.snmp_sys_descr || `SNMP v${asset.snmp_version ?? '2c'} ativo`
+                                  : asset.snmp_error || 'SNMP sem resposta'
+                              }
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold font-mono border ${
+                                asset.snmp_status === 'ok'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              SNMP v{asset.snmp_version ?? '2c'}
+                            </span>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -483,8 +623,8 @@ export function MonitoringView({
                     </span>
                   </div>
 
-                  {/* 5 Telemetry Readings: CPU, Memória, Temperatura, Rede, Ping */}
-                  <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  {/* 6 Telemetry Readings: CPU, Memória, HD / Disco, Temperatura, Rede, Ping */}
+                  <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                     <div>
                       <p className="text-xs text-slate-500 flex items-center gap-1">
                         <Cpu className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
@@ -497,12 +637,56 @@ export function MonitoringView({
 
                     <div>
                       <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        <MemoryStick className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                         <span>Memória</span>
                       </p>
                       <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
                         {formatMetric(asset.memory_usage, '%')}
                       </p>
+                    </div>
+
+                    <div>
+                      <p className="text-xs text-slate-500 flex items-center gap-1">
+                        <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        <span>Disk (U/T)</span>
+                      </p>
+                      <p
+                        className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                          asset.disk_status === 'critico'
+                            ? 'text-red-600'
+                            : asset.disk_status === 'alerta'
+                              ? 'text-amber-600'
+                              : 'text-slate-900'
+                        }`}
+                      >
+                        {formatMetric(asset.disk_usage_pct ?? null, '%')}
+                        {asset.disk_usage_pct !== null && asset.disk_usage_pct !== undefined && (
+                          <span className="ml-1 text-[10px] font-sans font-normal text-slate-500">
+                            ocupado
+                          </span>
+                        )}
+                      </p>
+                      {asset.disk_total_gb !== null && asset.disk_total_gb !== undefined && (
+                        <div className="mt-0.5 space-y-0.5 text-[10px] font-mono text-slate-500 tabular-nums leading-tight">
+                          <p>
+                            Total:{' '}
+                            <span className="text-slate-700 font-medium">
+                              {formatDiskCapacity(asset.disk_total_gb)}
+                            </span>
+                          </p>
+                          <p>
+                            Livre:{' '}
+                            <span className="text-emerald-600 font-medium">
+                              {formatDiskCapacity(
+                                asset.disk_free_gb ??
+                                  (asset.disk_used_gb !== null && asset.disk_used_gb !== undefined
+                                    ? Math.max(0, asset.disk_total_gb - asset.disk_used_gb)
+                                    : null),
+                              )}
+                            </span>
+                          </p>
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -546,12 +730,65 @@ export function MonitoringView({
                     </div>
                   </div>
 
+                  {/* Volumes de HD detalhados (quando coletados via Local / SNMP / Agente) */}
+                  {asset.disk_volumes && asset.disk_volumes.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      {asset.disk_volumes.slice(0, 4).map((vol, vIdx) => {
+                        const vCrit = vol.used_pct !== null && vol.used_pct >= 90;
+                        const vWarn = vol.used_pct !== null && vol.used_pct >= 80 && vol.used_pct < 90;
+                        const chipCls = vCrit
+                          ? 'bg-red-50 border-red-200 text-red-700'
+                          : vWarn
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-slate-50 border-slate-200 text-slate-700';
+                        return (
+                          <span
+                            key={`${vol.name}-${vIdx}`}
+                            className={`inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono ${chipCls}`}
+                          >
+                            <HardDrive className="w-3 h-3 shrink-0 opacity-70" aria-hidden="true" />
+                            <span className="truncate max-w-[140px] font-semibold">{vol.name}</span>
+                            {vol.used_pct !== null && (
+                              <span>
+                                <strong>{vol.used_pct.toFixed(0)}%</strong> ocupado
+                              </span>
+                            )}
+                            {vol.total_gb !== null && (
+                              <span className="opacity-90">
+                                · Total: <strong>{formatDiskCapacity(vol.total_gb)}</strong> · Livre:{' '}
+                                <strong className="text-emerald-600">
+                                  {formatDiskCapacity(vol.free_gb)}
+                                </strong>
+                              </span>
+                            )}
+                            {vol.temperature_c !== null && (
+                              <span className="opacity-85">· {vol.temperature_c.toFixed(0)}°C</span>
+                            )}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {!isOffline &&
                     asset.cpu_usage === null &&
                     asset.memory_usage === null &&
                     asset.temperature_c === null && (
-                      <p className="mt-2.5 text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
-                        Ping ICMP ativo. Para exibir CPU, memória, temperatura e rede de um dispositivo remoto, execute o agente Python (<span className="font-mono">netpulse_local.py --agent</span>) nele — ou monitore esta máquina pelo IP local (<span className="font-mono">127.0.0.1</span>).
+                      <p
+                        className={`mt-2.5 text-[11px] border rounded-lg px-2.5 py-1.5 ${
+                          asset.snmp_enabled && asset.snmp_status === 'erro'
+                            ? 'text-amber-800 bg-amber-50 border-amber-200'
+                            : 'text-slate-500 bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        {asset.snmp_enabled && asset.snmp_status === 'erro' ? (
+                          asset.snmp_error ||
+                          'SNMP ativado, mas o dispositivo não respondeu na porta UDP 161.'
+                        ) : (
+                          <>
+                            Ping ICMP ativo. Para exibir CPU, memória, temperatura e tráfego de rede, ative o <strong>SNMP (v1/v2c)</strong> em <strong>Ativos → Editar</strong> ou execute o agente Python (<span className="font-mono">netpulse_local.py --agent</span>).
+                          </>
+                        )}
                       </p>
                     )}
 
@@ -572,6 +809,11 @@ export function MonitoringView({
                       <span className="font-mono tabular-nums text-slate-500">
                         Perda: {asset.packet_loss_pct}%
                       </span>
+                      {formatUptime(asset.snmp_uptime_sec) && (
+                        <span className="font-mono tabular-nums text-slate-500">
+                          Uptime: {formatUptime(asset.snmp_uptime_sec)}
+                        </span>
+                      )}
                       {asset.simulated_fault && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
                           Falha simulada
@@ -643,6 +885,7 @@ export function MonitoringView({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Periférico</th>
+                    <th className="py-3 px-4">Grupo</th>
                     <th className="py-3 px-4">IP / Host</th>
                     <th className="py-3 px-4">Localização</th>
                     <th className="py-3 px-4">Alerta</th>
@@ -670,6 +913,9 @@ export function MonitoringView({
                               <span>{asset.name}</span>
                             </button>
                           </div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <GroupBadge group={asset.grupo} size="xs" />
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-slate-700">
                           {asset.ip_address}
@@ -758,15 +1004,18 @@ export function MonitoringView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-3 min-w-0">
                         <AssetStatusIcon status={asset.status} size="sm" />
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => onSelectAsset(asset)}
-                            className="font-semibold text-sm text-slate-900 hover:text-sky-700 text-left cursor-pointer truncate block"
-                          >
-                            {asset.name}
-                          </button>
-                          <p className="text-xs text-slate-500 mt-0.5 truncate">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectAsset(asset)}
+                              className="font-semibold text-sm text-slate-900 hover:text-sky-700 text-left cursor-pointer truncate"
+                            >
+                              {asset.name}
+                            </button>
+                            <GroupBadge group={asset.grupo} size="xs" />
+                          </div>
+                          <p className="text-xs text-slate-500 truncate">
                             <span className="font-mono text-slate-700">{asset.ip_address}</span> · {asset.location}
                           </p>
                         </div>

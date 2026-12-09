@@ -1,19 +1,29 @@
 import type {
   ActiveScreenAlert,
+  AssetDiskVolume,
   NetworkAsset,
+  SnmpRuntimeStatus,
   TelemetryPoint,
+  TelemetrySource,
 } from '../types/models';
 import { evaluateAssetStatus } from '../utils/validation';
-import { db, mapAssetRow, type RawAssetRow } from './db';
+import {
+  enqueueFullAssetsSnapshot,
+  enqueueIncidentEvent,
+  enqueueTelemetrySample,
+} from './agent/cloudAgentService';
+import { db, mapAssetRow, resolveAssetSnmpCommunity, type RawAssetRow } from './db';
 import {
   dispatchEmailNotification,
   isSmtpConfigured,
 } from './emailService';
+import { collectHostHardwareSnapshot } from './hardwareMonitor';
 import {
   collectLocalHostTelemetry,
   isLocalHostTarget,
   probeHost,
 } from './networkProbe';
+import { collectSnmpTelemetry } from './snmpClient';
 
 export { dispatchEmailNotification, isSmtpConfigured };
 
@@ -31,6 +41,10 @@ export interface RemoteTelemetryPayload {
   temperature_c?: number | null;
   network_rx_mbps?: number | null;
   network_tx_mbps?: number | null;
+  disk_usage_pct?: number | null;
+  disk_used_gb?: number | null;
+  disk_total_gb?: number | null;
+  disk_temperature_c?: number | null;
 }
 
 interface StoredRemoteTelemetry {
@@ -39,7 +53,24 @@ interface StoredRemoteTelemetry {
   temperatureC: number | null;
   networkRxMbps: number | null;
   networkTxMbps: number | null;
+  diskUsagePct: number | null;
+  diskUsedGb: number | null;
+  diskTotalGb: number | null;
+  diskTemperatureC: number | null;
   receivedAt: number;
+}
+
+interface DiskRuntimeState {
+  volumes: AssetDiskVolume[];
+  temperatureC: number | null;
+}
+
+interface SnmpRuntimeState {
+  status: SnmpRuntimeStatus;
+  sysDescr: string | null;
+  uptimeSec: number | null;
+  error: string | null;
+  source: TelemetrySource;
 }
 
 interface RuntimeState {
@@ -49,6 +80,8 @@ interface RuntimeState {
   openIncidentByAsset: Map<number, number>;
   lastSampledMsByAsset: Map<number, number>;
   remoteTelemetryByAsset: Map<number, StoredRemoteTelemetry>;
+  snmpRuntimeByAsset: Map<number, SnmpRuntimeState>;
+  diskRuntimeByAsset: Map<number, DiskRuntimeState>;
   inFlightAssetIds: Set<number>;
   engineRunning: boolean;
   tickInProgress: boolean;
@@ -62,6 +95,8 @@ const state: RuntimeState = {
   openIncidentByAsset: new Map(),
   lastSampledMsByAsset: new Map(),
   remoteTelemetryByAsset: new Map(),
+  snmpRuntimeByAsset: new Map(),
+  diskRuntimeByAsset: new Map(),
   inFlightAssetIds: new Set(),
   engineRunning: true,
   tickInProgress: false,
@@ -91,9 +126,24 @@ export function isAssetSimulatedFault(assetId: number): boolean {
 }
 
 export function enrichAssetWithRuntime(asset: NetworkAsset): NetworkAsset {
+  const snmpRt = state.snmpRuntimeByAsset.get(asset.id);
+  const diskRt = state.diskRuntimeByAsset.get(asset.id);
+  const defaultSource: TelemetrySource = asset.snmp_enabled
+    ? 'snmp'
+    : isLocalHostTarget(asset.ip_address)
+      ? 'local'
+      : 'ping';
+
   return {
     ...asset,
     simulated_fault: state.forcedOfflineIds.has(asset.id),
+    snmp_status: asset.snmp_enabled ? snmpRt?.status ?? 'inativo' : 'inativo',
+    snmp_sys_descr: snmpRt?.sysDescr ?? null,
+    snmp_uptime_sec: snmpRt?.uptimeSec ?? null,
+    snmp_error: asset.snmp_enabled ? snmpRt?.error ?? null : null,
+    telemetry_source: snmpRt?.source ?? defaultSource,
+    disk_temperature_c: diskRt?.temperatureC ?? null,
+    disk_volumes: diskRt?.volumes ?? [],
   };
 }
 
@@ -155,25 +205,141 @@ async function sampleAsset(
     let nextTemp: number | null = null;
     let nextRx: number | null = null;
     let nextTx: number | null = null;
+    let nextDiskPct: number | null = null;
+    let nextDiskUsedGb: number | null = null;
+    let nextDiskTotalGb: number | null = null;
+    let telemetrySource: TelemetrySource = 'ping';
 
-    if (pingOk && freshAsset.asset_type !== 'periferico') {
-      if (isLocalHostTarget(freshAsset.ip_address)) {
-        const localStats = await collectLocalHostTelemetry();
-        nextCpu = localStats.cpuUsage;
-        nextMem = localStats.memoryUsage;
-        nextTemp = localStats.temperatureC;
-        nextRx = localStats.networkRxMbps;
-        nextTx = localStats.networkTxMbps;
+    if (pingOk) {
+      if (freshAsset.snmp_enabled) {
+        const snmpData = await collectSnmpTelemetry(freshAsset.id, {
+          host: freshAsset.ip_address,
+          port: freshAsset.snmp_port ?? 161,
+          community: resolveAssetSnmpCommunity(freshRow),
+          version: freshAsset.snmp_version ?? '2c',
+        });
+
+        if (snmpData.ok) {
+          telemetrySource = 'snmp';
+          if (freshAsset.asset_type !== 'periferico') {
+            nextCpu = snmpData.cpuUsage;
+            nextMem = snmpData.memoryUsage;
+            nextTemp = snmpData.temperatureC;
+            nextRx = snmpData.networkRxMbps;
+            nextTx = snmpData.networkTxMbps;
+            nextDiskPct = snmpData.diskUsagePct ?? null;
+            nextDiskUsedGb = snmpData.diskUsedGb ?? null;
+            nextDiskTotalGb = snmpData.diskTotalGb ?? null;
+            if (snmpData.diskVolumes && snmpData.diskVolumes.length > 0) {
+              state.diskRuntimeByAsset.set(freshAsset.id, {
+                volumes: snmpData.diskVolumes,
+                temperatureC: null,
+              });
+            }
+          }
+          state.snmpRuntimeByAsset.set(freshAsset.id, {
+            status: 'ok',
+            sysDescr: snmpData.sysDescr,
+            uptimeSec: snmpData.uptimeSec,
+            error: null,
+            source: 'snmp',
+          });
+        } else {
+          state.snmpRuntimeByAsset.set(freshAsset.id, {
+            status: 'erro',
+            sysDescr: null,
+            uptimeSec: null,
+            error: snmpData.error ?? 'Sem resposta SNMP.',
+            source: 'ping',
+          });
+        }
       } else {
-        const remote = state.remoteTelemetryByAsset.get(freshAsset.id);
-        if (remote && Date.now() - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS) {
-          nextCpu = remote.cpuUsage;
-          nextMem = remote.memoryUsage;
-          nextTemp = remote.temperatureC;
-          nextRx = remote.networkRxMbps;
-          nextTx = remote.networkTxMbps;
+        state.snmpRuntimeByAsset.delete(freshAsset.id);
+      }
+
+      // Fallback / coleta local ou agente Python para servidores/switches sem métricas SNMP
+      if (freshAsset.asset_type !== 'periferico' && telemetrySource !== 'snmp') {
+        if (isLocalHostTarget(freshAsset.ip_address)) {
+          const [localStats, hostHw] = await Promise.all([
+            collectLocalHostTelemetry(),
+            collectHostHardwareSnapshot(false).catch(() => null),
+          ]);
+          nextCpu = hostHw?.cpu.load_pct ?? localStats.cpuUsage;
+          nextMem = hostHw?.memory.used_pct ?? localStats.memoryUsage;
+          nextTemp = hostHw?.cpu.temperature_c ?? localStats.temperatureC;
+          nextRx = localStats.networkRxMbps;
+          nextTx = localStats.networkTxMbps;
+          telemetrySource = 'local';
+
+          if (hostHw && hostHw.storage.length > 0) {
+            const logicalVolumes = hostHw.storage.filter(
+              (d) => d.total_gb !== null && d.total_gb > 0,
+            );
+            const sumTotal = logicalVolumes.reduce((acc, d) => acc + (d.total_gb ?? 0), 0);
+            const sumUsed = logicalVolumes.reduce((acc, d) => acc + (d.used_gb ?? 0), 0);
+            const maxDiskTemp = hostHw.storage.reduce<number | null>((max, d) => {
+              if (d.temperature_c === null) return max;
+              return max === null || d.temperature_c > max ? d.temperature_c : max;
+            }, null);
+
+            nextDiskTotalGb = sumTotal > 0 ? Number(sumTotal.toFixed(1)) : null;
+            nextDiskUsedGb = sumTotal > 0 ? Number(sumUsed.toFixed(1)) : null;
+            nextDiskPct =
+              sumTotal > 0
+                ? Number(Math.min(100, (sumUsed / sumTotal) * 100).toFixed(1))
+                : hostHw.storage[0].used_pct;
+
+            state.diskRuntimeByAsset.set(freshAsset.id, {
+              temperatureC: maxDiskTemp,
+              volumes: hostHw.storage.map((d) => ({
+                name: d.name,
+                used_pct: d.used_pct,
+                used_gb: d.used_gb,
+                total_gb: d.total_gb,
+                free_gb: d.free_gb,
+                temperature_c: d.temperature_c,
+                health_pct: d.health_pct,
+              })),
+            });
+          }
+        } else {
+          const remote = state.remoteTelemetryByAsset.get(freshAsset.id);
+          if (remote && Date.now() - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS) {
+            nextCpu = remote.cpuUsage;
+            nextMem = remote.memoryUsage;
+            nextTemp = remote.temperatureC;
+            nextRx = remote.networkRxMbps;
+            nextTx = remote.networkTxMbps;
+            nextDiskPct = remote.diskUsagePct;
+            nextDiskUsedGb = remote.diskUsedGb;
+            nextDiskTotalGb = remote.diskTotalGb;
+            if (remote.diskTemperatureC !== null) {
+              state.diskRuntimeByAsset.set(freshAsset.id, {
+                volumes: [],
+                temperatureC: remote.diskTemperatureC,
+              });
+            }
+            telemetrySource = 'agente';
+          }
+        }
+        if (!freshAsset.snmp_enabled) {
+          state.snmpRuntimeByAsset.set(freshAsset.id, {
+            status: 'inativo',
+            sysDescr: null,
+            uptimeSec: null,
+            error: null,
+            source: telemetrySource,
+          });
         }
       }
+    } else if (freshAsset.snmp_enabled) {
+      state.snmpRuntimeByAsset.set(freshAsset.id, {
+        status: 'erro',
+        sysDescr: null,
+        uptimeSec: null,
+        error: 'Ativo sem resposta ICMP (offline).',
+        source: 'ping',
+      });
     }
 
     const evaluation = evaluateAssetStatus({
@@ -227,6 +393,27 @@ async function sampleAsset(
 
         state.openIncidentByAsset.set(freshAsset.id, Number(inserted.lastInsertRowid));
 
+        try {
+          enqueueIncidentEvent(
+            {
+              asset_uid: freshAsset.asset_uid || `local-${freshAsset.id}`,
+              asset_name: freshAsset.name,
+              asset_type: freshAsset.asset_type,
+              ip_address: freshAsset.ip_address,
+              mac_address: freshAsset.mac_address ?? null,
+              event_type: 'ping_loss',
+              severity: 'critico',
+              lost_at_utc: nowIso,
+              recovered_at_utc: null,
+              duration_sec: null,
+              details: logDetails,
+            },
+            `inc-local-${Number(inserted.lastInsertRowid)}`,
+          );
+        } catch {
+          // nunca bloqueia monitoramento local
+        }
+
         if (freshAsset.alert_mode === 'tela' || freshAsset.alert_mode === 'ambos') {
           state.activeAlerts.set(freshAsset.id, {
             id: `alert-${freshAsset.id}-${Date.now()}`,
@@ -270,7 +457,7 @@ async function sampleAsset(
           (freshAsset.alert_mode === 'email' || freshAsset.alert_mode === 'ambos') &&
           Boolean(freshAsset.alert_email);
 
-        db.prepare(
+        const recInserted = db.prepare(
           `INSERT INTO incident_logs (
              asset_id, asset_name, asset_type, ip_address, event_type, severity,
              lost_at, recovered_at, duration_sec, alert_channel, email_sent, details
@@ -287,6 +474,27 @@ async function sampleAsset(
           shouldSendRecoveryEmail ? 1 : 0,
           `Conectividade restabelecida para ${freshAsset.name} (${freshAsset.ip_address}). Ping atual: ${nextPing?.toFixed(1) ?? '-'} ms. Inatividade total: ${durationSec}s.`,
         );
+
+        try {
+          enqueueIncidentEvent(
+            {
+              asset_uid: freshAsset.asset_uid || `local-${freshAsset.id}`,
+              asset_name: freshAsset.name,
+              asset_type: freshAsset.asset_type,
+              ip_address: freshAsset.ip_address,
+              mac_address: freshAsset.mac_address ?? null,
+              event_type: 'recovery',
+              severity: 'info',
+              lost_at_utc: downtimeStartedAt ?? nowIso,
+              recovered_at_utc: nowIso,
+              duration_sec: durationSec,
+              details: `Conectividade restabelecida para ${freshAsset.name} (${freshAsset.ip_address}). Ping atual: ${nextPing?.toFixed(1) ?? '-'} ms. Inatividade total: ${durationSec}s.`,
+            },
+            `inc-local-${Number(recInserted.lastInsertRowid)}`,
+          );
+        } catch {
+          // nunca bloqueia monitoramento local
+        }
 
         if (shouldSendRecoveryEmail) {
           await dispatchEmailNotification({
@@ -305,7 +513,7 @@ async function sampleAsset(
         (freshAsset.alert_mode === 'email' || freshAsset.alert_mode === 'ambos') &&
         Boolean(freshAsset.alert_email);
 
-      db.prepare(
+      const warnInserted = db.prepare(
         `INSERT INTO incident_logs (
            asset_id, asset_name, asset_type, ip_address, event_type, severity,
            lost_at, recovered_at, duration_sec, alert_channel, email_sent, details
@@ -320,6 +528,27 @@ async function sampleAsset(
         shouldSendEmail ? 1 : 0,
         evaluation.alertReason ?? 'Limiar de telemetria excedido.',
       );
+
+      try {
+        enqueueIncidentEvent(
+          {
+            asset_uid: freshAsset.asset_uid || `local-${freshAsset.id}`,
+            asset_name: freshAsset.name,
+            asset_type: freshAsset.asset_type,
+            ip_address: freshAsset.ip_address,
+            mac_address: freshAsset.mac_address ?? null,
+            event_type: 'threshold_alert',
+            severity: 'alerta',
+            lost_at_utc: nowIso,
+            recovered_at_utc: null,
+            duration_sec: null,
+            details: evaluation.alertReason ?? 'Limiar de telemetria excedido.',
+          },
+          `inc-local-${Number(warnInserted.lastInsertRowid)}`,
+        );
+      } catch {
+        // nunca bloqueia monitoramento local
+      }
 
       if (freshAsset.alert_mode === 'tela' || freshAsset.alert_mode === 'ambos') {
         state.activeAlerts.set(freshAsset.id, {
@@ -359,6 +588,9 @@ async function sampleAsset(
            temperature_c = ?,
            network_rx_mbps = ?,
            network_tx_mbps = ?,
+           disk_usage_pct = ?,
+           disk_used_gb = ?,
+           disk_total_gb = ?,
            packet_loss_pct = ?,
            downtime_started_at = ?,
            last_checked_at = ?
@@ -371,6 +603,9 @@ async function sampleAsset(
       nextTemp,
       nextRx,
       nextTx,
+      nextDiskPct,
+      nextDiskUsedGb,
+      nextDiskTotalGb,
       packetLossPct,
       downtimeStartedAt,
       nowIso,
@@ -383,6 +618,7 @@ async function sampleAsset(
       ping_ms: nextPing,
       cpu_usage: nextCpu,
       memory_usage: nextMem,
+      disk_usage_pct: nextDiskPct,
       temperature_c: nextTemp,
       network_rx_mbps: nextRx,
       network_tx_mbps: nextTx,
@@ -392,7 +628,39 @@ async function sampleAsset(
     const updatedRow = db
       .prepare('SELECT * FROM network_assets WHERE id = ?')
       .get(freshAsset.id) as RawAssetRow | undefined;
-    return enrichAssetWithRuntime(updatedRow ? mapAssetRow(updatedRow) : freshAsset);
+    const enriched = enrichAssetWithRuntime(updatedRow ? mapAssetRow(updatedRow) : freshAsset);
+
+    // Enfileira amostra de telemetria para sincronização Cloud (no-op quando desativado)
+    try {
+      enqueueTelemetrySample({
+        asset_uid: enriched.asset_uid || `local-${enriched.id}`,
+        name: enriched.name,
+        asset_type: enriched.asset_type,
+        ip_address: enriched.ip_address,
+        mac_address: enriched.mac_address ?? null,
+        location: enriched.location,
+        collected_at_utc: nowIso,
+        status: enriched.status,
+        ping_ms: enriched.last_ping_ms,
+        packet_loss_pct: enriched.packet_loss_pct,
+        cpu_usage: enriched.cpu_usage,
+        memory_usage: enriched.memory_usage,
+        temperature_c: enriched.temperature_c,
+        network_rx_mbps: enriched.network_rx_mbps,
+        network_tx_mbps: enriched.network_tx_mbps,
+        uptime_sec: enriched.snmp_uptime_sec ?? null,
+        snmp_status: enriched.snmp_status ?? 'inativo',
+        snmp_sys_descr: enriched.snmp_sys_descr ?? null,
+        telemetry_source: enriched.telemetry_source ?? 'ping',
+      });
+      if (previousStatus !== evaluation.status) {
+        enqueueFullAssetsSnapshot();
+      }
+    } catch {
+      // Isolamento: falha na fila de sincronização nunca afeta o monitoramento local
+    }
+
+    return enriched;
   } finally {
     state.inFlightAssetIds.delete(asset.id);
   }
@@ -512,6 +780,8 @@ export function clearAssetRuntime(assetId: number): void {
   state.openIncidentByAsset.delete(assetId);
   state.lastSampledMsByAsset.delete(assetId);
   state.remoteTelemetryByAsset.delete(assetId);
+  state.snmpRuntimeByAsset.delete(assetId);
+  state.diskRuntimeByAsset.delete(assetId);
 }
 
 function sanitizeMetric(val: unknown, min: number, max: number): number | null {
@@ -543,6 +813,10 @@ export async function ingestRemoteTelemetry(
     temperatureC: sanitizeMetric(payload.temperature_c, 0, 130),
     networkRxMbps: sanitizeMetric(payload.network_rx_mbps, 0, 100_000),
     networkTxMbps: sanitizeMetric(payload.network_tx_mbps, 0, 100_000),
+    diskUsagePct: sanitizeMetric(payload.disk_usage_pct, 0, 100),
+    diskUsedGb: sanitizeMetric(payload.disk_used_gb, 0, 1_000_000),
+    diskTotalGb: sanitizeMetric(payload.disk_total_gb, 0, 1_000_000),
+    diskTemperatureC: sanitizeMetric(payload.disk_temperature_c, 0, 130),
     receivedAt: Date.now(),
   });
 

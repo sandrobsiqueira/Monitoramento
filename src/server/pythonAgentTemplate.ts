@@ -44,12 +44,15 @@ export function buildPythonLocalScript(
 
   return `#!/usr/bin/env python3
 """
-NetPulse Local — Agente de Telemetria em Python 3 (Windows / Linux / macOS)
-Execução direta (envia CPU, Memória, Temperatura e Rede para o servidor NetPulse):
-    python netpulse_local.py
+NetPulse 2.0 — Agente de Telemetria e Sincronização em Python 3 (Windows / Linux / macOS)
 
-Opcional (informando outro endereço de servidor):
+Modo 1 — Telemetria para NetPulse Local (padrão):
+    python netpulse_local.py
     python netpulse_local.py --agent http://192.168.1.2:3000
+
+Modo 2 — Agente Remoto NetPulse Cloud (HTTPS / CGNAT, com fila offline SQLite):
+    python netpulse_local.py --activate NP-XXXX-XXXX-XXXX --cloud https://cloud.suaempresa.com.br
+    python netpulse_local.py --cloud-sync
 
 No Windows funciona direto sem precisar instalar pacotes extras (usa CIM/PowerShell nativo).
 Opcionalmente, instalar psutil acelera a coleta: pip install psutil
@@ -67,6 +70,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from email.message import EmailMessage
 
@@ -346,8 +350,160 @@ def monitor_loop() -> None:
         time.sleep(5)
 
 
+def init_cloud_db(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS cloud_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            cloud_url TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            installation_uid TEXT NOT NULL,
+            agent_token TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS cloud_sync_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_uid TEXT NOT NULL UNIQUE,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            occurred_at_utc TEXT NOT NULL,
+            acked INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    conn.commit()
+
+
+def activate_cloud_agent(cloud_url: str, activation_code: str) -> None:
+    clean_url = cloud_url.rstrip("/")
+    if not clean_url.startswith("https://") and not (
+        clean_url.startswith("http://localhost") or clean_url.startswith("http://127.0.0.1")
+    ):
+        print("[ERRO] HTTPS obrigatório para conexão com NetPulse Cloud.")
+        sys.exit(1)
+
+    endpoint = clean_url + "/api/cloud/v1/activate"
+    body = json.dumps({
+        "activation_code": activation_code.strip().upper(),
+        "installation_name": socket.gethostname(),
+        "hostname": socket.gethostname(),
+        "os_info": f"{platform.system()} {platform.release()}",
+        "agent_version": "2.0.1-py",
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    conn = init_db()
+    init_cloud_db(conn)
+    conn.execute(
+        """INSERT INTO cloud_config (id, cloud_url, agent_id, installation_uid, agent_token)
+           VALUES (1, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             cloud_url=excluded.cloud_url,
+             agent_id=excluded.agent_id,
+             installation_uid=excluded.installation_uid,
+             agent_token=excluded.agent_token""",
+        (clean_url, data["agent_id"], data["installation_uid"], data["agent_token"]),
+    )
+    conn.commit()
+    print(f"[OK] Agente ativado! Installation UID: {data['installation_uid']} | Agent ID: {data['agent_id']}")
+
+
+def cloud_sync_loop() -> None:
+    conn = init_db()
+    init_cloud_db(conn)
+    row = conn.execute("SELECT cloud_url, agent_id, installation_uid, agent_token FROM cloud_config WHERE id = 1").fetchone()
+    if not row:
+        print("[ERRO] Agente não ativado. Execute primeiro: python netpulse_local.py --activate <CODIGO> --cloud https://...")
+        sys.exit(1)
+
+    cloud_url, agent_id, installation_uid, agent_token = row
+    host_uid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{installation_uid}:{socket.gethostname()}"))
+    local_ip = detect_local_ip(cloud_url) or "127.0.0.1"
+    print(f"NetPulse Cloud Agent Python ativo | {agent_id} -> {cloud_url}")
+
+    while True:
+        now_utc = datetime.now(timezone.utc).isoformat()
+        telem = collect_local_telemetry()
+        snapshot_event = {
+            "full_snapshot": False,
+            "assets": [{
+                "asset_uid": host_uid,
+                "name": socket.gethostname(),
+                "asset_type": "servidor",
+                "ip_address": local_ip,
+                "location": "Agente Python Remoto",
+                "status": "online",
+                "monitoring_enabled": True,
+                "cpu_usage": telem["cpu_usage"],
+                "memory_usage": telem["memory_usage"],
+                "temperature_c": telem["temperature_c"],
+                "network_rx_mbps": telem["network_rx_mbps"],
+                "network_tx_mbps": telem["network_tx_mbps"],
+                "telemetry_source": "agente",
+                "last_checked_at": now_utc,
+            }],
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO cloud_sync_outbox (event_uid, event_type, payload_json, occurred_at_utc) VALUES (?, ?, ?, ?)",
+            (str(uuid.uuid4()), "assets_snapshot", json.dumps(snapshot_event), now_utc),
+        )
+        conn.commit()
+
+        pending = conn.execute(
+            "SELECT event_uid, event_type, payload_json, occurred_at_utc FROM cloud_sync_outbox WHERE acked = 0 ORDER BY id ASC LIMIT 30"
+        ).fetchall()
+        events = [
+            {
+                "event_uid": p[0],
+                "event_type": p[1],
+                "occurred_at_utc": p[3],
+                "payload": json.loads(p[2]),
+            }
+            for p in pending
+        ]
+        if events:
+            req = urllib.request.Request(
+                cloud_url.rstrip("/") + "/api/cloud/v1/sync/batch",
+                data=json.dumps({"events": events}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {agent_token}",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    res_data = json.loads(resp.read().decode("utf-8"))
+                    for uid in res_data.get("ack_uids", []):
+                        conn.execute("UPDATE cloud_sync_outbox SET acked = 1 WHERE event_uid = ?", (uid,))
+                    conn.commit()
+                    print(f"[CLOUD OK] {len(res_data.get('ack_uids', []))} evento(s) sincronizado(s).")
+            except urllib.error.HTTPError as exc:
+                print(f"[CLOUD HTTP {exc.code}] Falha de envio/autenticação (mantendo fila local).")
+            except Exception as exc:
+                print(f"[CLOUD OFFLINE] Fila local preservada ({len(pending)} pendente(s)): {exc}")
+        time.sleep(20)
+
+
 if __name__ == "__main__":
-    if "--monitor" in sys.argv:
+    if "--activate" in sys.argv:
+        idx = sys.argv.index("--activate")
+        code = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
+        cloud = ""
+        if "--cloud" in sys.argv:
+            cidx = sys.argv.index("--cloud")
+            cloud = sys.argv[cidx + 1] if cidx + 1 < len(sys.argv) else ""
+        activate_cloud_agent(cloud, code)
+        cloud_sync_loop()
+    elif "--cloud-sync" in sys.argv:
+        cloud_sync_loop()
+    elif "--monitor" in sys.argv:
         t = threading.Thread(target=monitor_loop, daemon=False)
         t.start()
     else:

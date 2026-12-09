@@ -1,24 +1,40 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertCircle,
   CheckCircle2,
+  Layers,
+  Loader2,
   Pencil,
   Plus,
+  Radar,
   Search,
   Server,
   Trash2,
   X,
 } from 'lucide-react';
-import type { AlertMode, AssetType, NetworkAsset } from '../types/models';
+import type {
+  AlertMode,
+  AssetGroup,
+  AssetType,
+  NetworkAsset,
+  SnmpTestResponse,
+  SnmpVersion,
+} from '../types/models';
+import type { AppSection } from './AppShell';
 import { api } from '../services/api';
 import {
   alertModeLabel,
   assetTypeLabel,
   validateAssetInput,
 } from '../utils/validation';
+import { GroupBadge, GroupIcon, GroupSelect } from './GroupIcon';
 
 interface AssetsViewProps {
   assets: NetworkAsset[];
+  groups: AssetGroup[];
   onRefresh: () => Promise<void>;
+  onNavigateSection?: (section: AppSection) => void;
   createSignal: number;
 }
 
@@ -26,6 +42,7 @@ interface AssetFormState {
   name: string;
   asset_type: AssetType;
   ip_address: string;
+  mac_address: string;
   location: string;
   alert_mode: AlertMode;
   alert_email: string;
@@ -34,12 +51,18 @@ interface AssetFormState {
   temp_threshold: number;
   ping_threshold_ms: number;
   monitoring_enabled: boolean;
+  grupo_id: string;
+  snmp_enabled: boolean;
+  snmp_version: SnmpVersion;
+  snmp_community: string;
+  snmp_port: number;
 }
 
 const EMPTY_FORM: AssetFormState = {
   name: '',
   asset_type: 'servidor',
   ip_address: '',
+  mac_address: '',
   location: '',
   alert_mode: 'tela',
   alert_email: '',
@@ -48,15 +71,28 @@ const EMPTY_FORM: AssetFormState = {
   temp_threshold: 75,
   ping_threshold_ms: 120,
   monitoring_enabled: true,
+  grupo_id: '',
+  snmp_enabled: false,
+  snmp_version: '2c',
+  snmp_community: 'public',
+  snmp_port: 161,
 };
 
-export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps) {
+export function AssetsView({
+  assets,
+  groups,
+  onRefresh,
+  onNavigateSection,
+  createSignal,
+}: AssetsViewProps) {
   const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'todos' | AssetType>('todos');
+  const [groupFilter, setGroupFilter] = useState<string>('todos');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<NetworkAsset | null>(null);
   const [form, setForm] = useState<AssetFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [testingSnmp, setTestingSnmp] = useState(false);
+  const [snmpTestResult, setSnmpTestResult] = useState<SnmpTestResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -67,22 +103,49 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
     }
   }, [createSignal]);
 
+  const selectedGroup = useMemo(
+    () => groups.find((g) => String(g.id) === groupFilter) ?? null,
+    [groups, groupFilter],
+  );
+
+  React.useEffect(() => {
+    if (groupFilter !== 'todos' && groupFilter !== 'none' && !selectedGroup) {
+      setGroupFilter('todos');
+    }
+  }, [groupFilter, selectedGroup]);
+
+  const selectedGroupAssetCount = useMemo(() => {
+    if (groupFilter === 'none') return assets.filter((a) => !a.grupo_id).length;
+    if (selectedGroup) return assets.filter((a) => a.grupo_id === selectedGroup.id).length;
+    return assets.length;
+  }, [assets, groupFilter, selectedGroup]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return assets.filter((a) => {
-      if (typeFilter !== 'todos' && a.asset_type !== typeFilter) return false;
+      if (groupFilter === 'none' && a.grupo_id) return false;
+      if (
+        groupFilter !== 'todos' &&
+        groupFilter !== 'none' &&
+        String(a.grupo_id ?? '') !== groupFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         a.name.toLowerCase().includes(q) ||
         a.ip_address.toLowerCase().includes(q) ||
-        a.location.toLowerCase().includes(q)
+        (a.mac_address?.toLowerCase().includes(q) ?? false) ||
+        a.location.toLowerCase().includes(q) ||
+        (a.grupo?.nome.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [assets, search, typeFilter]);
+  }, [assets, search, groupFilter]);
 
   function openCreateModal() {
     setEditingAsset(null);
     setForm(EMPTY_FORM);
+    setSnmpTestResult(null);
     setError(null);
     setModalOpen(true);
   }
@@ -93,6 +156,7 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
       name: asset.name,
       asset_type: asset.asset_type,
       ip_address: asset.ip_address,
+      mac_address: asset.mac_address ?? '',
       location: asset.location,
       alert_mode: asset.alert_mode,
       alert_email: asset.alert_email,
@@ -101,9 +165,44 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
       temp_threshold: asset.temp_threshold,
       ping_threshold_ms: asset.ping_threshold_ms,
       monitoring_enabled: asset.monitoring_enabled,
+      grupo_id: asset.grupo_id ? String(asset.grupo_id) : '',
+      snmp_enabled: Boolean(asset.snmp_enabled),
+      snmp_version: asset.snmp_version === '1' ? '1' : '2c',
+      snmp_community: asset.snmp_community_configured ? '' : (asset.snmp_community || 'public'),
+      snmp_port: asset.snmp_port || 161,
     });
+    setSnmpTestResult(null);
     setError(null);
     setModalOpen(true);
+  }
+
+  async function handleTestSnmp() {
+    setSnmpTestResult(null);
+    if (!form.ip_address.trim()) {
+      setSnmpTestResult({
+        ok: false,
+        error: 'Informe o Endereço IP ou Hostname do ativo antes de testar o SNMP.',
+      });
+      return;
+    }
+    setTestingSnmp(true);
+    try {
+      const res = await api.testSnmp({
+        asset_id: editingAsset?.id,
+        ip_address: form.ip_address.trim(),
+        snmp_version: form.snmp_version,
+        snmp_community: form.snmp_community.trim() || undefined,
+        snmp_port: Number(form.snmp_port) || 161,
+      });
+      setSnmpTestResult(res);
+    } catch (err: unknown) {
+      setSnmpTestResult({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Sem resposta SNMP no host informado.',
+      });
+    } finally {
+      setTestingSnmp(false);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -115,13 +214,24 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
       return;
     }
 
+    const payload = {
+      ...form,
+      mac_address: form.mac_address.trim() ? form.mac_address.trim() : null,
+      grupo_id: form.grupo_id ? Number(form.grupo_id) : null,
+      snmp_community:
+        editingAsset && editingAsset.snmp_community_configured && !form.snmp_community.trim()
+          ? undefined
+          : form.snmp_community.trim() || 'public',
+      snmp_port: Number(form.snmp_port) || 161,
+    };
+
     setSaving(true);
     try {
       if (editingAsset) {
-        await api.updateAsset(editingAsset.id, form);
+        await api.updateAsset(editingAsset.id, payload);
         setFeedback(`Ativo "${form.name.trim()}" atualizado com sucesso.`);
       } else {
-        await api.createAsset(form);
+        await api.createAsset(payload);
         setFeedback(`Ativo "${form.name.trim()}" cadastrado e adicionado ao monitoramento.`);
       }
       setModalOpen(false);
@@ -170,33 +280,107 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
         </div>
       )}
 
+      {/* Abas da Seção Ativos (padrão: Cadastro de Ativo de Rede) */}
+      {onNavigateSection && (
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit">
+          <button
+            type="button"
+            aria-current="page"
+            className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md bg-white text-slate-900 shadow-xs inline-flex items-center gap-1.5 cursor-default whitespace-nowrap"
+          >
+            <Server className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+            <span>Cadastro de Ativo de Rede</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateSection('inventory')}
+            className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Radar className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Descoberta ARP &amp; Inventário</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateSection('groups')}
+            className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Grupos de Ativos ({groups.length})</span>
+          </button>
+        </div>
+      )}
+
       {/* Filter & Search Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-nowrap overflow-x-auto max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-          {(
-            [
-              ['todos', 'Todos'],
-              ['servidor', 'Servidores'],
-              ['switch', 'Switches'],
-              ['periferico', 'Periféricos'],
-            ] as Array<['todos' | AssetType, string]>
-          ).map(([key, label]) => (
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+        <div
+          role="tablist"
+          aria-label="Grupo selecionado"
+          className="flex flex-nowrap overflow-x-auto max-w-full items-center gap-1 p-1 bg-slate-100 rounded-lg self-start"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={groupFilter === 'todos'}
+            onClick={() => setGroupFilter('todos')}
+            className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+              groupFilter === 'todos'
+                ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span>Todos</span>
+            <span className="text-[11px] font-mono tabular-nums opacity-70">({assets.length})</span>
+          </button>
+
+          {groupFilter === 'none' && (
             <button
-              key={key}
               type="button"
-              onClick={() => setTypeFilter(key)}
-              className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                typeFilter === key
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              role="tab"
+              aria-selected={true}
+              onClick={() => setGroupFilter('none')}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-md bg-white text-slate-900 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
             >
-              {label}
+              <span>Sem Grupo</span>
+              <span className="text-[11px] font-mono tabular-nums opacity-70">
+                ({selectedGroupAssetCount})
+              </span>
             </button>
-          ))}
+          )}
+
+          {selectedGroup && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={true}
+              onClick={() => setGroupFilter(String(selectedGroup.id))}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-md bg-white text-slate-900 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+            >
+              <GroupIcon
+                icone={selectedGroup.icone}
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: selectedGroup.cor || '#0284c7' }}
+              />
+              <span>{selectedGroup.nome}</span>
+              <span className="text-[11px] font-mono tabular-nums opacity-70">
+                ({selectedGroupAssetCount})
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <GroupSelect
+            ariaLabel="Filtrar ativos por grupo"
+            value={groupFilter}
+            onChange={setGroupFilter}
+            groups={groups}
+            includeAllOption
+            allLabel="Todos os Grupos"
+            noneValue="none"
+            noneLabel="Sem Grupo"
+            className="sm:min-w-[185px]"
+          />
+
           <div className="relative sm:w-64">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -210,7 +394,7 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filtrar ativo, IP ou setor..."
+              placeholder="Filtrar nome, IP, MAC, grupo ou setor..."
               className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
             />
           </div>
@@ -253,8 +437,10 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Ativo</th>
+                    <th className="py-3 px-4">Grupo</th>
                     <th className="py-3 px-4">Tipo</th>
                     <th className="py-3 px-4">IP / Host</th>
+                    <th className="py-3 px-4">MAC Address</th>
                     <th className="py-3 px-4">Localização</th>
                     <th className="py-3 px-4">Alerta de Falha</th>
                     <th className="py-3 px-4 text-right">Intervalo</th>
@@ -265,14 +451,32 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
                   {filtered.map((asset) => (
                     <tr key={asset.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-900">{asset.name}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-slate-900">{asset.name}</p>
+                          {asset.snmp_enabled && (
+                            <span
+                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold font-mono bg-sky-50 text-sky-700 border border-sky-200"
+                              title={`Coleta SNMP v${asset.snmp_version ?? '2c'} (porta ${asset.snmp_port ?? 161})`}
+                            >
+                              SNMP v{asset.snmp_version ?? '2c'}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500">
                           {asset.monitoring_enabled ? 'Monitoramento ativo' : 'Monitoramento pausado'}
                         </p>
                       </td>
-                      <td className="py-3 px-4 text-slate-700">{assetTypeLabel(asset.asset_type)}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <GroupBadge group={asset.grupo} size="sm" />
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {assetTypeLabel(asset.asset_type)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                         {asset.ip_address}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                        {asset.mac_address || '—'}
                       </td>
                       <td className="py-3 px-4 text-slate-600">{asset.location}</td>
                       <td className="py-3 px-4">
@@ -336,12 +540,20 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
               {filtered.map((asset) => (
                 <div key={asset.id} className="p-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-semibold text-sm text-slate-900">{asset.name}</p>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-sm text-slate-900">{asset.name}</p>
+                        <GroupBadge group={asset.grupo} size="xs" />
+                      </div>
                       <p className="text-xs text-slate-500">
                         {assetTypeLabel(asset.asset_type)} ·{' '}
                         <span className="font-mono text-slate-700">{asset.ip_address}</span>
                       </p>
+                      {asset.mac_address && (
+                        <p className="text-xs font-mono text-slate-500">
+                          MAC: {asset.mac_address}
+                        </p>
+                      )}
                     </div>
                     <span className="text-xs font-mono text-slate-500 tabular-nums">
                       {asset.check_interval_sec}s
@@ -484,6 +696,165 @@ export function AssetsView({ assets, onRefresh, createSignal }: AssetsViewProps)
                     className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="asset-mac" className="block text-sm font-medium text-slate-700">
+                    MAC Address (opcional)
+                  </label>
+                  <input
+                    id="asset-mac"
+                    type="text"
+                    value={form.mac_address}
+                    onChange={(e) => setForm({ ...form, mac_address: e.target.value })}
+                    placeholder="ex.: AA:BB:CC:DD:EE:FF"
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="asset-group" className="block text-sm font-medium text-slate-700">
+                    Grupo de Ativo
+                  </label>
+                  <GroupSelect
+                    id="asset-group"
+                    ariaLabel="Grupo de Ativo"
+                    value={form.grupo_id}
+                    onChange={(next) => setForm({ ...form, grupo_id: next })}
+                    groups={groups}
+                    noneValue=""
+                    noneLabel="Sem grupo"
+                    className="mt-1.5"
+                  />
+                </div>
+              </div>
+
+              {/* Coleta de Métricas via SNMP (v1 / v2c) */}
+              <div className="pt-2 border-t border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={form.snmp_enabled}
+                      onChange={(e) => {
+                        setForm({ ...form, snmp_enabled: e.target.checked });
+                        setSnmpTestResult(null);
+                      }}
+                      className="rounded border-slate-300 text-sky-600 focus:ring-sky-600"
+                    />
+                    <span className="text-sm font-medium text-slate-800">
+                      Coletar métricas via SNMP (CPU, Memória, Temp., Tráfego e Uptime)
+                    </span>
+                  </label>
+                </div>
+
+                {form.snmp_enabled && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-3">
+                        <label htmlFor="asset-snmp-ver" className="block text-xs font-medium text-slate-700">
+                          Versão SNMP
+                        </label>
+                        <select
+                          id="asset-snmp-ver"
+                          value={form.snmp_version}
+                          onChange={(e) =>
+                            setForm({ ...form, snmp_version: e.target.value as SnmpVersion })
+                          }
+                          className="mt-1 w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          <option value="2c">SNMP v2c</option>
+                          <option value="1">SNMP v1</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-5">
+                        <label htmlFor="asset-snmp-comm" className="block text-xs font-medium text-slate-700">
+                          Community (Leitura)
+                        </label>
+                        <input
+                          id="asset-snmp-comm"
+                          type="text"
+                          value={form.snmp_community}
+                          onChange={(e) => setForm({ ...form, snmp_community: e.target.value })}
+                          placeholder="public"
+                          className="mt-1 w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label htmlFor="asset-snmp-port" className="block text-xs font-medium text-slate-700">
+                          Porta UDP
+                        </label>
+                        <input
+                          id="asset-snmp-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={form.snmp_port}
+                          onChange={(e) => setForm({ ...form, snmp_port: Number(e.target.value) })}
+                          className="mt-1 w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 flex items-end">
+                        <button
+                          type="button"
+                          disabled={testingSnmp}
+                          onClick={() => void handleTestSnmp()}
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-sky-300 bg-sky-50 text-sky-800 text-xs font-semibold hover:bg-sky-100 disabled:opacity-60 inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          {testingSnmp ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>{testingSnmp ? '...' : 'Testar'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {snmpTestResult && (
+                      <div
+                        role="status"
+                        className={`rounded-lg border px-3 py-2 text-xs flex items-start gap-2 ${
+                          snmpTestResult.ok
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-red-50 border-red-200 text-red-900'
+                        }`}
+                      >
+                        {snmpTestResult.ok ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+                        )}
+                        <div className="space-y-0.5 min-w-0">
+                          {snmpTestResult.ok ? (
+                            <>
+                              <p className="font-semibold">
+                                SNMP respondeu com sucesso!
+                                {snmpTestResult.sys_name ? ` (${snmpTestResult.sys_name})` : ''}
+                              </p>
+                              {snmpTestResult.sys_descr && (
+                                <p className="font-mono text-[11px] opacity-85 truncate">
+                                  {snmpTestResult.sys_descr}
+                                </p>
+                              )}
+                              <p className="font-mono text-[11px]">
+                                CPU: {snmpTestResult.cpu_usage !== null && snmpTestResult.cpu_usage !== undefined ? `${snmpTestResult.cpu_usage}%` : '—'} ·
+                                {' '}Memória: {snmpTestResult.memory_usage !== null && snmpTestResult.memory_usage !== undefined ? `${snmpTestResult.memory_usage}%` : '—'} ·
+                                {' '}Temp.: {snmpTestResult.temperature_c !== null && snmpTestResult.temperature_c !== undefined ? `${snmpTestResult.temperature_c}°C` : '—'}
+                              </p>
+                            </>
+                          ) : (
+                            <p className="leading-relaxed">{snmpTestResult.error}</p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Alert Type Configuration */}

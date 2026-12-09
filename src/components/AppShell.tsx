@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  Cloud,
+  Cpu,
   Database,
+  Layers,
   LogOut,
   Menu,
   Moon,
   Network,
+  Radar,
   Server,
+  Settings,
   Sun,
   Users,
   X,
@@ -14,13 +19,20 @@ import {
 import type { UserRecord } from '../types/models';
 import type { ThemeMode } from '../hooks/useTheme';
 import { canManageAssets, canManageUsers, roleLabel } from '../utils/validation';
+import pkg from '../../package.json';
 
-export type AppSection = 'monitoring' | 'assets' | 'users' | 'logs';
+const APP_VERSION = pkg.version;
+const CURRENT_YEAR = new Date().getFullYear();
+
+export type AppSection = 'monitoring' | 'hardware' | 'cloud' | 'inventory' | 'groups' | 'assets' | 'users' | 'logs' | 'settings';
 
 interface AppShellProps {
   user: UserRecord;
   activeSection: AppSection;
   activeAlertCount: number;
+  cloudEnabled?: boolean;
+  localMonitoringEnabled?: boolean;
+  clientAgentMode?: boolean;
   theme: ThemeMode;
   onToggleTheme: () => void;
   onSelectSection: (section: AppSection) => void;
@@ -38,15 +50,23 @@ interface NavItem {
 
 const SECTION_TITLES: Record<AppSection, string> = {
   monitoring: 'Monitoramento em Tempo Real',
-  assets: 'Cadastro de Ativos de Rede',
+  hardware: 'Hardware da Máquina (LibreHardwareMonitor)',
+  cloud: 'NETPULSE CLOUD — Monitoramento Central',
+  inventory: 'Descoberta ARP & Inventário',
+  groups: 'Grupos de Ativos de Rede',
+  assets: 'Cadastro de Ativo de Rede',
   users: 'Gerenciamento de Usuários',
-  logs: 'Logs de Inatividade e Banco',
+  logs: 'Logs, E-mails e Auditoria',
+  settings: 'Configurações do Sistema',
 };
 
 export function AppShell({
   user,
   activeSection,
   activeAlertCount,
+  cloudEnabled = true,
+  localMonitoringEnabled = true,
+  clientAgentMode = false,
   theme,
   onToggleTheme,
   onSelectSection,
@@ -57,32 +77,134 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isDark = theme === 'dark';
 
+  // Layout dedicado exclusivo do Modo Cliente: sem menu lateral, largura Full HD, título "System Monitor"
+  // e ícone de configuração do servidor (Local / Cloud) no canto superior direito
+  if (clientAgentMode) {
+    const isSettingsOpen = activeSection === 'settings';
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col">
+        <header className="sticky top-0 z-20 h-12 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 lg:px-5 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => onSelectSection('hardware')}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer text-left"
+            title="Voltar ao System Monitor"
+          >
+            <div className="w-7 h-7 rounded-lg bg-sky-600 flex items-center justify-center shrink-0 shadow-xs">
+              <Network className="w-4 h-4 text-white" aria-hidden="true" />
+            </div>
+            <h1 className="font-display text-base font-bold tracking-tight text-slate-900 truncate">
+              System Monitor
+            </h1>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-pressed={isDark}
+              aria-label={isDark ? 'Alternar para tema claro' : 'Alternar para tema escuro'}
+              title={isDark ? 'Alternar para tema claro' : 'Alternar para tema escuro'}
+              className="w-9 h-9 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4 text-sky-600" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSection(isSettingsOpen ? 'hardware' : 'settings')}
+              aria-pressed={isSettingsOpen}
+              aria-label="Configurar Servidor (Local / Cloud)"
+              title={
+                isSettingsOpen
+                  ? 'Voltar ao System Monitor'
+                  : 'Configurar Servidor (Local / Cloud)'
+              }
+              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                isSettingsOpen
+                  ? 'bg-sky-600 border-sky-600 text-white hover:bg-sky-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Settings className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-[1920px] mx-auto px-3 sm:px-4 lg:px-5 py-3">
+          {children}
+        </main>
+
+        <footer className="mt-auto border-t border-slate-200/70 dark:border-slate-800/80 px-4 lg:px-5 py-1.5">
+          <div className="max-w-[1920px] mx-auto flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+            <span>© {CURRENT_YEAR} Sandro B. Siqueira</span>
+            <span className="font-mono tabular-nums opacity-80">System Monitor · v{APP_VERSION}</span>
+          </div>
+        </footer>
+      </div>
+    );
+  }
+
   const allNavItems: NavItem[] = [
-    {
-      id: 'monitoring',
-      label: 'Monitoramento',
-      icon: Activity,
-      visible: true,
-    },
-    {
-      id: 'assets',
-      label: 'Ativos de Rede',
-      icon: Server,
-      visible: canManageAssets(user.role),
-    },
-    {
-      id: 'logs',
-      label: 'Logs e Banco',
-      icon: Database,
-      visible: true,
-    },
-    {
-      id: 'users',
-      label: 'Usuários',
-      icon: Users,
-      visible: canManageUsers(user.role),
-    },
-  ];
+        {
+          id: 'monitoring',
+          label: 'Monitoramento',
+          icon: Activity,
+          visible: localMonitoringEnabled,
+        },
+        {
+          id: 'hardware',
+          label: 'Hardware da Máquina',
+          icon: Cpu,
+          visible: localMonitoringEnabled,
+        },
+        {
+          id: 'cloud',
+          label: 'NetPulse Cloud',
+          icon: Cloud,
+          visible: cloudEnabled,
+        },
+        {
+          id: 'assets',
+          label: 'Ativos',
+          icon: Server,
+          visible: localMonitoringEnabled && canManageAssets(user.role),
+        },
+        {
+          id: 'inventory',
+          label: 'Descoberta & Inventário',
+          icon: Radar,
+          visible: localMonitoringEnabled,
+        },
+        {
+          id: 'groups',
+          label: 'Grupos de Ativos',
+          icon: Layers,
+          visible: localMonitoringEnabled,
+        },
+        {
+          id: 'logs',
+          label: 'Logs e Banco',
+          icon: Database,
+          visible: true,
+        },
+        {
+          id: 'users',
+          label: 'Usuários',
+          icon: Users,
+          visible: canManageUsers(user.role),
+        },
+        {
+          id: 'settings',
+          label: 'Configurações do Sistema',
+          icon: Settings,
+          visible: canManageUsers(user.role),
+        },
+      ];
   const navItems = allNavItems.filter((item) => item.visible);
 
   const handleNavClick = (section: AppSection) => {
@@ -99,7 +221,7 @@ export function AppShell({
             <Network className="w-4 h-4 text-white" aria-hidden="true" />
           </div>
           <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-            NetPulse Local
+            {clientAgentMode ? 'NetPulse Agent' : 'NetPulse Local'}
           </span>
         </div>
 
@@ -166,23 +288,37 @@ export function AppShell({
         </div>
 
         <div className="p-4 border-t border-slate-200">
-          <div className="px-2">
-            <p className="text-sm font-semibold text-slate-900 truncate">{user.full_name}</p>
-            <p className="mt-0.5 text-xs text-slate-500 truncate">
-              <span className="font-mono">{user.login_id}</span>
-              <span aria-hidden="true"> · </span>
-              <span>{roleLabel(user.role)}</span>
-            </p>
-            <p className="text-xs text-slate-400 truncate">{user.department}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="mt-3 w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Encerrar Sessão</span>
-          </button>
+          {clientAgentMode ? (
+            <div className="px-2">
+              <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" aria-hidden="true" />
+                <span>Monitoramento Ativo</span>
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Modo Cliente · Acesso direto sem login
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="px-2">
+                <p className="text-sm font-semibold text-slate-900 truncate">{user.full_name}</p>
+                <p className="mt-0.5 text-xs text-slate-500 truncate">
+                  <span className="font-mono">{user.login_id}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>{roleLabel(user.role)}</span>
+                </p>
+                <p className="text-xs text-slate-400 truncate">{user.department}</p>
+              </div>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="mt-3 w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Encerrar Sessão</span>
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
@@ -197,7 +333,7 @@ export function AppShell({
           <aside className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200 z-50">
             <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200">
               <span className="font-display text-base font-bold text-slate-900">
-                NetPulse Local
+                {clientAgentMode ? 'NetPulse Agent' : 'NetPulse Local'}
               </span>
               <button
                 type="button"
@@ -267,18 +403,32 @@ export function AppShell({
             </div>
 
             <div className="p-4 border-t border-slate-200">
-              <p className="text-sm font-semibold text-slate-900 truncate">{user.full_name}</p>
-              <p className="text-xs text-slate-500 truncate">
-                {user.login_id} · {roleLabel(user.role)}
-              </p>
-              <button
-                type="button"
-                onClick={onLogout}
-                className="mt-3 w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" aria-hidden="true" />
-                <span>Encerrar Sessão</span>
-              </button>
+              {clientAgentMode ? (
+                <div>
+                  <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" aria-hidden="true" />
+                    <span>Monitoramento Ativo</span>
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Modo Cliente · Acesso direto sem login
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <p className="text-sm font-semibold text-slate-900 truncate">{user.full_name}</p>
+                  <p className="text-xs text-slate-500 truncate">
+                    {user.login_id} · {roleLabel(user.role)}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="mt-3 w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" aria-hidden="true" />
+                    <span>Encerrar Sessão</span>
+                  </button>
+                </>
+              )}
             </div>
           </aside>
         </div>
@@ -299,7 +449,11 @@ export function AppShell({
             </button>
             <div className="min-w-0">
               <h1 className="font-display text-base sm:text-lg font-semibold text-slate-900 truncate">
-                {SECTION_TITLES[activeSection]}
+                {clientAgentMode && activeSection === 'hardware'
+                  ? 'Dashboard do Equipamento (LibreHardwareMonitor)'
+                  : clientAgentMode && activeSection === 'settings'
+                    ? 'Conexão ao Servidor (Local / Nuvem)'
+                    : SECTION_TITLES[activeSection]}
               </h1>
             </div>
           </div>
@@ -312,6 +466,15 @@ export function AppShell({
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
+
+        <footer className="mt-auto border-t border-slate-200/70 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 py-3">
+          <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+            <span>© {CURRENT_YEAR} Desenvolvido por Sandro B. Siqueira</span>
+            <span className="font-mono tabular-nums opacity-80">
+              {clientAgentMode ? 'NetPulse Client Agent' : 'NetPulse Local'} · v{APP_VERSION}
+            </span>
+          </div>
+        </footer>
       </div>
     </div>
   );
