@@ -2,6 +2,23 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.6] - 2026-12-09
+
+### Adicionado
+- **Motor SNMP Multi-Fabricante Corporativo com Isolamento de Erros por Métrica:**
+  - Detecção automática via `sysObjectID` (`1.3.6.1.2.1.1.2.0`) e `sysDescr` (`1.3.6.1.2.1.1.1.0`) + coleta universal MIB-II / IF-MIB (`sysDescr`, `sysObjectID`, `sysUpTime`, `sysName`, `sysLocation`, extração de firmware, interfaces ativas e tráfego 64-bit/32-bit).
+  - Suporte nativo e fallbacks validados para **Switches Aruba / HP** (AOS-S/ProCurve `hpSwitchCpuStat`, `hpLocalMemTable`, `hpicfSensorTable`, AOS-CX, FastPath, Comware), **Ruckus / Brocade** (ICX/FastIron com conversão 0.5°C), **Cisco** (IOS/Catalyst/Nexus/Small Business), **Enterasys / Extreme Networks**, **Firewalls FortiGate** (`1.3.6.1.4.1.12356`), **Nobreaks / UPS** (RFC 1628 `UPS-MIB` e APC `PowerNet-MIB`) e **Câmeras IP** (Linux embarcado via `HOST-RESOURCES-MIB` e `UCD-SNMP-MIB`).
+- **Ícone Dedicado de Monitoramento SNMP e Coleta na Descoberta ARP:**
+  - Botão/ícone dedicado **"Configurar Monitoramento SNMP"** restaurado nas ações de cada linha em **Varredura ARP**, **Gestão de Inventário** e **Cadastro de Ativos**, abrindo o modal diretamente na seção SNMP vinculada ao IP do ativo.
+  - Seção de **Configuração SNMP (v1/v2c)** + botão **"Testar e Coletar Métricas via SNMP"** integrados ao modal da **Descoberta ARP & Inventário**, preenchendo automaticamente Nome (`sysName`), Modelo (`sysDescr`), Localização (`sysLocation`) e Firmware.
+- **Histórico de Falhas e Interrupções (`logs_falhas_ativos`):**
+  - Nova tabela deduplicada `logs_falhas_ativos` registrando quedas, timeouts e falhas SNMP/Cliente com `inicio_falha`, `fim_falha` e `duracao_segundos` calculada automaticamente na recuperação.
+  - Novo endpoint `GET /api/logs/falhas` e painel **"Histórico de Falhas e Interrupções"** disponível em **Monitoramento** e **Logs e Banco**, com filtros por ativo, grupo, período, modo, tipo de evento e situação.
+
+### Melhorado / Corrigido
+- **Padronização dos 3 Modos de Monitoramento:** Seletor unificado em **Ativos** e **Descoberta ARP** com exatamente `Telemetria Cliente + Ping`, `Telemetria SNMP + Ping` e `Somente Ping`, respeitado estritamente pelo backend e banco de dados (`monitoring_mode`).
+- **Card de Monitoramento:** Corrigida a caixa de aviso *"ative o SNMP"* (exibida somente para `Somente Ping`), substituídos rótulos fixos pelo modo real de monitoramento junto à badge do grupo, e adaptação automática de rótulos para **Nobreaks/UPS** (`Carga Saída`, `Bateria` e `Temp. Bat.`).
+
 ## [1.1.5] - 2026-12-07
 
 ### Adicionado

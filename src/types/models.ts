@@ -2,6 +2,15 @@ export type UserRole = 'admin' | 'operador' | 'monitoramento';
 
 export type AssetType = 'servidor' | 'switch' | 'periferico';
 
+export type MonitoringMode = 'CLIENTE_PING' | 'SNMP_PING' | 'SOMENTE_PING';
+
+export type FailureEventType =
+  | 'QUEDA'
+  | 'FALHA_SNMP'
+  | 'FALHA_CLIENTE'
+  | 'TIMEOUT'
+  | 'RECUPERACAO';
+
 export type AlertMode = 'tela' | 'email' | 'ambos';
 
 export type AssetStatus = 'online' | 'alerta' | 'offline';
@@ -76,6 +85,7 @@ export interface NetworkAsset {
   id: number;
   name: string;
   asset_type: AssetType;
+  monitoring_mode: MonitoringMode;
   ip_address: string;
   location: string;
   alert_mode: AlertMode;
@@ -105,6 +115,7 @@ export interface NetworkAsset {
   snmp_community?: string;
   snmp_port?: number;
   snmp_status?: SnmpRuntimeStatus;
+  snmp_vendor?: string | null;
   snmp_sys_descr?: string | null;
   snmp_uptime_sec?: number | null;
   snmp_error?: string | null;
@@ -120,15 +131,43 @@ export interface SnmpTestPayload {
 
 export interface SnmpTestResponse {
   ok: boolean;
+  vendor?: string;
   sys_name?: string | null;
   sys_descr?: string | null;
+  sys_object_id?: string | null;
+  sys_location?: string | null;
+  firmware?: string | null;
   uptime_sec?: number | null;
   cpu_usage?: number | null;
   memory_usage?: number | null;
   temperature_c?: number | null;
   network_rx_mbps?: number | null;
   network_tx_mbps?: number | null;
+  active_interfaces?: number | null;
   error?: string;
+}
+
+export interface AssetFailureLog {
+  id: number;
+  ativo_id: number;
+  ativo_nome: string;
+  ativo_ip: string;
+  grupo_id: number | null;
+  grupo: AssetGroupSummary | null;
+  tipo_monitoramento: MonitoringMode;
+  tipo_evento: FailureEventType;
+  mensagem_erro: string;
+  inicio_falha: string;
+  fim_falha: string | null;
+  duracao_segundos: number | null;
+}
+
+export interface AssetFailureLogListResponse {
+  logs: AssetFailureLog[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
 }
 
 export interface TelemetryPoint {
@@ -293,11 +332,16 @@ export interface InventoryAsset {
   localizacao: string;
   firmware: string | null;
   asset_type: AssetType;
+  monitoring_mode: MonitoringMode;
   status_monitoramento: boolean;
   ultima_verificacao: string;
   network_asset_id: number | null;
   grupo_id: number | null;
   grupo: AssetGroupSummary | null;
+  snmp_enabled?: boolean;
+  snmp_version?: SnmpVersion;
+  snmp_community?: string;
+  snmp_port?: number;
   monitoring_status?: AssetStatus | null;
   last_ping_ms?: number | null;
   created_at: string;
@@ -313,8 +357,13 @@ export interface InventoryAssetPayload {
   localizacao: string;
   firmware?: string | null;
   asset_type?: AssetType;
+  monitoring_mode?: MonitoringMode;
   status_monitoramento: boolean;
   grupo_id?: number | null;
+  snmp_enabled?: boolean;
+  snmp_version?: SnmpVersion;
+  snmp_community?: string;
+  snmp_port?: number;
 }
 
 export type DiscoverySyncStatus = 'pendente' | 'cadastrado' | 'ip_atualizado';

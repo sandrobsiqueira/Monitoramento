@@ -3,16 +3,21 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AlertMode,
+  AssetFailureLog,
+  AssetFailureLogListResponse,
   AssetGroup,
   AssetStatus,
   AssetType,
   EmailOutboxItem,
+  FailureEventType,
   IncidentLog,
   InventoryAsset,
+  MonitoringMode,
   NetworkAsset,
   UserRecord,
   UserRole,
 } from '../types/models';
+import { resolveMonitoringMode } from '../utils/validation';
 
 export const DATA_DIR = process.env.NETPULSE_DATA_DIR?.trim()
   ? path.resolve(process.env.NETPULSE_DATA_DIR.trim())
@@ -162,11 +167,28 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS logs_falhas_ativos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ativo_id INTEGER NOT NULL,
+      ativo_nome TEXT NOT NULL DEFAULT '',
+      ativo_ip TEXT NOT NULL DEFAULT '',
+      tipo_monitoramento TEXT NOT NULL CHECK(tipo_monitoramento IN ('CLIENTE_PING', 'SNMP_PING', 'SOMENTE_PING')),
+      tipo_evento TEXT NOT NULL CHECK(tipo_evento IN ('QUEDA', 'FALHA_SNMP', 'FALHA_CLIENTE', 'TIMEOUT', 'RECUPERACAO')),
+      mensagem_erro TEXT NOT NULL DEFAULT '',
+      inicio_falha TEXT NOT NULL,
+      fim_falha TEXT,
+      duracao_segundos INTEGER,
+      FOREIGN KEY (ativo_id) REFERENCES network_assets(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_mac ON inventory_assets(mac_address);
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_ip ON inventory_assets(ip_address);
     CREATE INDEX IF NOT EXISTS idx_auditoria_entidade ON auditoria_logs(entidade);
     CREATE INDEX IF NOT EXISTS idx_auditoria_acao ON auditoria_logs(acao);
     CREATE INDEX IF NOT EXISTS idx_auditoria_created ON auditoria_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_logs_falhas_ativo ON logs_falhas_ativos(ativo_id);
+    CREATE INDEX IF NOT EXISTS idx_logs_falhas_inicio ON logs_falhas_ativos(inicio_falha);
+    CREATE INDEX IF NOT EXISTS idx_logs_falhas_tipo ON logs_falhas_ativos(tipo_evento);
   `);
 
   // Migrações não-destrutivas para bancos já existentes
@@ -178,6 +200,29 @@ export function initDatabase(): void {
   const invCols = db.prepare('PRAGMA table_info(inventory_assets)').all() as Array<{ name: string }>;
   if (!invCols.some((c) => c.name === 'grupo_id')) {
     db.exec('ALTER TABLE inventory_assets ADD COLUMN grupo_id INTEGER REFERENCES grupos_ativos(id) ON DELETE SET NULL');
+  }
+  if (!invCols.some((c) => c.name === 'monitoring_mode')) {
+    db.exec("ALTER TABLE inventory_assets ADD COLUMN monitoring_mode TEXT");
+    db.exec(`
+      UPDATE inventory_assets
+      SET monitoring_mode = CASE
+        WHEN asset_type = 'periferico' THEN 'SOMENTE_PING'
+        ELSE 'CLIENTE_PING'
+      END
+      WHERE monitoring_mode IS NULL
+    `);
+  }
+  if (!invCols.some((c) => c.name === 'snmp_enabled')) {
+    db.exec('ALTER TABLE inventory_assets ADD COLUMN snmp_enabled INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!invCols.some((c) => c.name === 'snmp_version')) {
+    db.exec("ALTER TABLE inventory_assets ADD COLUMN snmp_version TEXT NOT NULL DEFAULT '2c'");
+  }
+  if (!invCols.some((c) => c.name === 'snmp_community')) {
+    db.exec("ALTER TABLE inventory_assets ADD COLUMN snmp_community TEXT NOT NULL DEFAULT 'public'");
+  }
+  if (!invCols.some((c) => c.name === 'snmp_port')) {
+    db.exec('ALTER TABLE inventory_assets ADD COLUMN snmp_port INTEGER NOT NULL DEFAULT 161');
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_inventory_assets_grupo ON inventory_assets(grupo_id)');
 
@@ -200,7 +245,27 @@ export function initDatabase(): void {
   if (!netCols.some((c) => c.name === 'snmp_port')) {
     db.exec('ALTER TABLE network_assets ADD COLUMN snmp_port INTEGER NOT NULL DEFAULT 161');
   }
+  if (!netCols.some((c) => c.name === 'monitoring_mode')) {
+    db.exec("ALTER TABLE network_assets ADD COLUMN monitoring_mode TEXT");
+  }
+  db.exec(`
+    UPDATE network_assets
+    SET monitoring_mode = CASE
+      WHEN snmp_enabled = 1 THEN 'SNMP_PING'
+      WHEN asset_type = 'periferico' THEN 'SOMENTE_PING'
+      ELSE 'CLIENTE_PING'
+    END
+    WHERE monitoring_mode IS NULL OR monitoring_mode NOT IN ('CLIENTE_PING', 'SNMP_PING', 'SOMENTE_PING')
+  `);
   db.exec('CREATE INDEX IF NOT EXISTS idx_network_assets_grupo ON network_assets(grupo_id)');
+
+  const failCols = db.prepare('PRAGMA table_info(logs_falhas_ativos)').all() as Array<{ name: string }>;
+  if (!failCols.some((c) => c.name === 'ativo_nome')) {
+    db.exec("ALTER TABLE logs_falhas_ativos ADD COLUMN ativo_nome TEXT NOT NULL DEFAULT ''");
+  }
+  if (!failCols.some((c) => c.name === 'ativo_ip')) {
+    db.exec("ALTER TABLE logs_falhas_ativos ADD COLUMN ativo_ip TEXT NOT NULL DEFAULT ''");
+  }
 
   const groupCols = db.prepare('PRAGMA table_info(grupos_ativos)').all() as Array<{ name: string }>;
   if (!groupCols.some((c) => c.name === 'icone')) {
@@ -514,6 +579,7 @@ export interface RawAssetRow {
   id: number;
   name: string;
   asset_type: AssetType;
+  monitoring_mode?: string | null;
   ip_address: string;
   location: string;
   alert_mode: AlertMode;
@@ -559,11 +625,17 @@ export function mapAssetRow(row: RawAssetRow): NetworkAsset {
 
   const rawMac = row.resolved_mac_address ?? row.mac_address ?? null;
   const normalizedMac = rawMac && rawMac.trim() ? rawMac.trim().toUpperCase() : null;
+  const monitoringMode = resolveMonitoringMode({
+    monitoring_mode: row.monitoring_mode,
+    snmp_enabled: row.snmp_enabled,
+    asset_type: row.asset_type,
+  });
 
   return {
     id: row.id,
     name: row.name,
     asset_type: row.asset_type,
+    monitoring_mode: monitoringMode,
     ip_address: row.ip_address,
     location: row.location,
     alert_mode: row.alert_mode,
@@ -587,7 +659,7 @@ export function mapAssetRow(row: RawAssetRow): NetworkAsset {
     mac_address: normalizedMac,
     grupo_id: row.grupo_id ?? null,
     grupo,
-    snmp_enabled: Boolean(row.snmp_enabled),
+    snmp_enabled: monitoringMode === 'SNMP_PING' || Boolean(row.snmp_enabled),
     snmp_version: row.snmp_version === '1' ? '1' : '2c',
     snmp_community: (row.snmp_community ?? '').trim() || 'public',
     snmp_port:
@@ -722,6 +794,7 @@ export interface RawInventoryRow {
   localizacao: string;
   firmware: string | null;
   asset_type: AssetType;
+  monitoring_mode?: string | null;
   status_monitoramento: number;
   ultima_verificacao: string;
   network_asset_id: number | null;
@@ -729,6 +802,10 @@ export interface RawInventoryRow {
   grupo_nome?: string | null;
   grupo_cor?: string | null;
   grupo_icone?: string | null;
+  snmp_enabled?: number;
+  snmp_version?: string | null;
+  snmp_community?: string | null;
+  snmp_port?: number | null;
   created_at: string;
   updated_at: string;
   monitoring_status?: AssetStatus | null;
@@ -746,6 +823,12 @@ export function mapInventoryRow(row: RawInventoryRow): InventoryAsset {
         }
       : null;
 
+  const monitoringMode = resolveMonitoringMode({
+    monitoring_mode: row.monitoring_mode,
+    snmp_enabled: row.snmp_enabled,
+    asset_type: row.asset_type,
+  });
+
   return {
     id: row.id,
     nome: row.nome,
@@ -756,16 +839,176 @@ export function mapInventoryRow(row: RawInventoryRow): InventoryAsset {
     localizacao: row.localizacao,
     firmware: row.firmware ?? null,
     asset_type: row.asset_type,
+    monitoring_mode: monitoringMode,
     status_monitoramento: Boolean(row.status_monitoramento),
     ultima_verificacao: row.ultima_verificacao,
     network_asset_id: row.network_asset_id ?? null,
     grupo_id: row.grupo_id ?? null,
     grupo,
+    snmp_enabled: monitoringMode === 'SNMP_PING' || Boolean(row.snmp_enabled),
+    snmp_version: row.snmp_version === '1' ? '1' : '2c',
+    snmp_community: (row.snmp_community ?? '').trim() || 'public',
+    snmp_port:
+      row.snmp_port && Number.isInteger(row.snmp_port) && row.snmp_port >= 1 && row.snmp_port <= 65535
+        ? row.snmp_port
+        : 161,
     monitoring_status: row.monitoring_status ?? null,
     last_ping_ms: row.last_ping_ms ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+}
+
+export interface RawAssetFailureLogRow {
+  id: number;
+  ativo_id: number;
+  ativo_nome: string;
+  ativo_ip: string;
+  resolved_name?: string | null;
+  resolved_ip?: string | null;
+  grupo_id?: number | null;
+  grupo_nome?: string | null;
+  grupo_cor?: string | null;
+  grupo_icone?: string | null;
+  tipo_monitoramento: MonitoringMode;
+  tipo_evento: FailureEventType;
+  mensagem_erro: string;
+  inicio_falha: string;
+  fim_falha: string | null;
+  duracao_segundos: number | null;
+}
+
+export function listAssetFailureLogs(params?: {
+  ativoId?: number;
+  grupoId?: string;
+  tipoMonitoramento?: string;
+  tipoEvento?: string;
+  status?: string;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}): AssetFailureLogListResponse {
+  const conditions: string[] = [];
+  const values: Array<string | number> = [];
+
+  if (params?.ativoId && Number.isInteger(params.ativoId) && params.ativoId > 0) {
+    conditions.push('f.ativo_id = ?');
+    values.push(params.ativoId);
+  }
+
+  if (params?.grupoId && params.grupoId !== 'todos') {
+    if (params.grupoId === 'sem_grupo' || params.grupoId === 'none') {
+      conditions.push('na.grupo_id IS NULL');
+    } else {
+      const gId = Number(params.grupoId);
+      if (Number.isInteger(gId) && gId > 0) {
+        conditions.push('na.grupo_id = ?');
+        values.push(gId);
+      }
+    }
+  }
+
+  if (
+    params?.tipoMonitoramento &&
+    ['CLIENTE_PING', 'SNMP_PING', 'SOMENTE_PING'].includes(params.tipoMonitoramento)
+  ) {
+    conditions.push('f.tipo_monitoramento = ?');
+    values.push(params.tipoMonitoramento);
+  }
+
+  if (
+    params?.tipoEvento &&
+    ['QUEDA', 'FALHA_SNMP', 'FALHA_CLIENTE', 'TIMEOUT', 'RECUPERACAO'].includes(params.tipoEvento)
+  ) {
+    conditions.push('f.tipo_evento = ?');
+    values.push(params.tipoEvento);
+  }
+
+  if (params?.status === 'abertas') {
+    conditions.push('f.fim_falha IS NULL');
+  } else if (params?.status === 'resolvidas') {
+    conditions.push('f.fim_falha IS NOT NULL');
+  }
+
+  if (params?.startDate && params.startDate.trim()) {
+    const startVal = params.startDate.trim();
+    conditions.push('f.inicio_falha >= ?');
+    values.push(startVal.length === 10 ? `${startVal}T00:00:00.000Z` : startVal);
+  }
+
+  if (params?.endDate && params.endDate.trim()) {
+    const endVal = params.endDate.trim();
+    conditions.push('f.inicio_falha <= ?');
+    values.push(endVal.length === 10 ? `${endVal}T23:59:59.999Z` : endVal);
+  }
+
+  if (params?.search && params.search.trim()) {
+    const q = `%${params.search.trim().toLowerCase()}%`;
+    conditions.push(
+      '(lower(COALESCE(NULLIF(f.ativo_nome, \'\'), na.name, \'\')) LIKE ? OR lower(COALESCE(NULLIF(f.ativo_ip, \'\'), na.ip_address, \'\')) LIKE ? OR lower(f.mensagem_erro) LIKE ? OR lower(COALESCE(g.nome, \'\')) LIKE ?)',
+    );
+    values.push(q, q, q, q);
+  }
+
+  const joinClause = `
+    FROM logs_falhas_ativos f
+    LEFT JOIN network_assets na ON na.id = f.ativo_id
+    LEFT JOIN grupos_ativos g ON g.id = na.grupo_id
+  `;
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const pageSize = Math.min(100, Math.max(5, Number(params?.pageSize ?? 20) || 20));
+  const requestedPage = Math.max(1, Number(params?.page ?? 1) || 1);
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) as total ${joinClause} ${whereClause}`)
+    .get(...values) as { total: number };
+  const total = Number(countRow?.total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const offset = (page - 1) * pageSize;
+
+  const rows = db
+    .prepare(
+      `SELECT f.*,
+              na.name AS resolved_name,
+              na.ip_address AS resolved_ip,
+              na.grupo_id AS grupo_id,
+              g.nome AS grupo_nome,
+              g.cor AS grupo_cor,
+              g.icone AS grupo_icone
+       ${joinClause}
+       ${whereClause}
+       ORDER BY f.id DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...values, pageSize, offset) as RawAssetFailureLogRow[];
+
+  const logs: AssetFailureLog[] = rows.map((row) => ({
+    id: row.id,
+    ativo_id: row.ativo_id,
+    ativo_nome: row.ativo_nome || row.resolved_name || `Ativo #${row.ativo_id}`,
+    ativo_ip: row.ativo_ip || row.resolved_ip || '—',
+    grupo_id: row.grupo_id ?? null,
+    grupo:
+      row.grupo_id && row.grupo_nome
+        ? {
+            id: row.grupo_id,
+            nome: row.grupo_nome,
+            cor: row.grupo_cor || '#0284c7',
+            icone: row.grupo_icone || 'layers',
+          }
+        : null,
+    tipo_monitoramento: row.tipo_monitoramento,
+    tipo_evento: row.tipo_evento,
+    mensagem_erro: row.mensagem_erro,
+    inicio_falha: row.inicio_falha,
+    fim_falha: row.fim_falha ?? null,
+    duracao_segundos: row.duracao_segundos ?? null,
+  }));
+
+  return { logs, total, page, pageSize, totalPages };
 }
 
 export function listAllEmailOutbox(includeRecovery: boolean): EmailOutboxItem[] {

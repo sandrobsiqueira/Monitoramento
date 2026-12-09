@@ -16,8 +16,9 @@ import type { ThemeMode } from '../hooks/useTheme';
 import { api } from '../services/api';
 import {
   alertModeLabel,
-  assetTypeLabel,
   formatDuration,
+  monitoringModeLabel,
+  resolveMonitoringMode,
   statusLabel,
 } from '../utils/validation';
 
@@ -71,7 +72,12 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
 
   if (!asset) return null;
 
-  const isPeripheral = asset.asset_type === 'periferico';
+  const assetMode = resolveMonitoringMode({
+    monitoring_mode: asset.monitoring_mode,
+    snmp_enabled: asset.snmp_enabled,
+    asset_type: asset.asset_type,
+  });
+  const isPeripheral = assetMode === 'SOMENTE_PING';
 
   return (
     <div
@@ -89,7 +95,7 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
         <div className="sticky top-0 z-10 bg-white border-b border-slate-200 px-5 sm:px-6 py-4 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs text-slate-500">
-              {assetTypeLabel(asset.asset_type)} · <span className="font-mono">{asset.ip_address}</span> · {asset.location}
+              {monitoringModeLabel(assetMode)} · <span className="font-mono">{asset.ip_address}</span> · {asset.location}
             </p>
             <h2 id="drawer-asset-title" className="mt-0.5 font-display text-lg font-semibold text-slate-900 truncate">
               {asset.name}

@@ -18,6 +18,7 @@ import {
   db,
   initDatabase,
   listAllEmailOutbox,
+  listAssetFailureLogs,
   mapAssetRow,
   mapIncidentRow,
   mapUserRow,
@@ -82,7 +83,9 @@ import { buildPythonLocalScript } from './src/server/pythonAgentTemplate';
 import {
   isValidEmail,
   isValidIpOrHost,
+  monitoringModeToAssetType,
   normalizeMacAddress,
+  resolveMonitoringMode,
   validateAssetInput,
   validateUserInput,
 } from './src/utils/validation';
@@ -696,9 +699,19 @@ app.post(
   requireRoles('admin', 'operador'),
   async (req: AuthenticatedRequest, res: Response) => {
     const body = req.body ?? {};
+    const monitoringMode = resolveMonitoringMode({
+      monitoring_mode: typeof body.monitoring_mode === 'string' ? body.monitoring_mode : undefined,
+      snmp_enabled:
+        typeof body.monitoring_mode === 'string'
+          ? body.monitoring_mode === 'SNMP_PING'
+          : Boolean(body.snmp_enabled),
+      asset_type: typeof body.asset_type === 'string' ? body.asset_type : undefined,
+    });
+    const resolvedAssetType = monitoringModeToAssetType(monitoringMode, body.asset_type);
+
     const err = validateAssetInput({
       name: String(body.name ?? ''),
-      asset_type: String(body.asset_type ?? ''),
+      asset_type: resolvedAssetType,
       ip_address: String(body.ip_address ?? ''),
       location: String(body.location ?? ''),
       alert_mode: String(body.alert_mode ?? ''),
@@ -725,8 +738,8 @@ app.post(
       return;
     }
 
-    const assetType = String(body.asset_type);
-    const snmpEnabled = Boolean(body.snmp_enabled) ? 1 : 0;
+    const assetType = resolvedAssetType;
+    const snmpEnabled = monitoringMode === 'SNMP_PING' ? 1 : 0;
     const snmpVersion = body.snmp_version === '1' ? '1' : '2c';
     const snmpCommunity = String(body.snmp_community ?? 'public').trim() || 'public';
     const rawSnmpPort = Number(body.snmp_port ?? 161);
@@ -738,16 +751,17 @@ app.post(
     const info = db
       .prepare(
         `INSERT INTO network_assets (
-           name, asset_type, ip_address, mac_address, location, alert_mode, alert_email,
+           name, asset_type, monitoring_mode, ip_address, mac_address, location, alert_mode, alert_email,
            check_interval_sec, cpu_threshold, temp_threshold, ping_threshold_ms,
            monitoring_enabled, status, last_ping_ms, cpu_usage, memory_usage,
            temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at,
            grupo_id, snmp_enabled, snmp_version, snmp_community, snmp_port
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?, ?, ?, ?, ?)`,
       )
       .run(
         String(body.name).trim(),
         assetType,
+        monitoringMode,
         String(body.ip_address).trim(),
         parsedMac.value,
         String(body.location).trim(),
@@ -782,6 +796,7 @@ app.post(
         ip_address: createdAsset.ip_address,
         mac_address: createdAsset.mac_address ?? null,
         asset_type: createdAsset.asset_type,
+        monitoring_mode: createdAsset.monitoring_mode,
         localizacao: createdAsset.location,
         grupo_id: createdAsset.grupo_id ?? null,
         grupo_nome: createdAsset.grupo?.nome ?? null,
@@ -815,9 +830,27 @@ app.put(
     const existingAsset = mapAssetRow(existingRow);
 
     const body = req.body ?? {};
+    const nextMonitoringMode = resolveMonitoringMode({
+      monitoring_mode:
+        typeof body.monitoring_mode === 'string'
+          ? body.monitoring_mode
+          : existingAsset.monitoring_mode,
+      snmp_enabled:
+        typeof body.monitoring_mode === 'string'
+          ? body.monitoring_mode === 'SNMP_PING'
+          : typeof body.snmp_enabled === 'boolean'
+            ? body.snmp_enabled
+            : existingRow.snmp_enabled,
+      asset_type: body.asset_type !== undefined ? String(body.asset_type) : existingRow.asset_type,
+    });
+    const nextAssetType = monitoringModeToAssetType(
+      nextMonitoringMode,
+      body.asset_type !== undefined ? String(body.asset_type) : existingRow.asset_type,
+    );
+
     const merged = {
       name: String(body.name ?? existingRow.name),
-      asset_type: String(body.asset_type ?? existingRow.asset_type),
+      asset_type: nextAssetType,
       ip_address: String(body.ip_address ?? existingRow.ip_address),
       location: String(body.location ?? existingRow.location),
       alert_mode: String(body.alert_mode ?? existingRow.alert_mode),
@@ -861,15 +894,10 @@ app.put(
           : 0
         : existingRow.monitoring_enabled;
 
-    const isPeripheral = merged.asset_type === 'periferico';
+    const isPeripheral = nextMonitoringMode === 'SOMENTE_PING';
     const ipChanged = merged.ip_address.trim() !== existingRow.ip_address.trim();
 
-    const nextSnmpEnabled =
-      typeof body.snmp_enabled === 'boolean'
-        ? body.snmp_enabled
-          ? 1
-          : 0
-        : existingRow.snmp_enabled ?? 0;
+    const nextSnmpEnabled = nextMonitoringMode === 'SNMP_PING' ? 1 : 0;
     const nextSnmpVersion =
       body.snmp_version !== undefined
         ? body.snmp_version === '1'
@@ -889,7 +917,8 @@ app.put(
         ? rawSnmpPort
         : 161;
 
-    const snmpChanged =
+    const modeOrSnmpChanged =
+      nextMonitoringMode !== existingAsset.monitoring_mode ||
       nextSnmpEnabled !== (existingRow.snmp_enabled ?? 0) ||
       nextSnmpVersion !== (existingRow.snmp_version ?? '2c') ||
       nextSnmpCommunity !== (existingRow.snmp_community ?? 'public') ||
@@ -897,7 +926,7 @@ app.put(
 
     db.prepare(
       `UPDATE network_assets
-       SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, alert_mode = ?,
+       SET name = ?, asset_type = ?, monitoring_mode = ?, ip_address = ?, mac_address = ?, location = ?, alert_mode = ?,
            alert_email = ?, check_interval_sec = ?, cpu_threshold = ?, temp_threshold = ?,
            ping_threshold_ms = ?, monitoring_enabled = ?, grupo_id = ?,
            snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?,
@@ -910,6 +939,7 @@ app.put(
     ).run(
       merged.name.trim(),
       merged.asset_type,
+      nextMonitoringMode,
       merged.ip_address.trim(),
       nextMac,
       merged.location.trim(),
@@ -933,10 +963,11 @@ app.put(
       assetId,
     );
 
-    // Sincroniza nome, IP, localização, grupo e status de monitoramento caso exista vínculo em inventory_assets
+    // Sincroniza nome, IP, localização, modo, SNMP, grupo e status de monitoramento caso exista vínculo em inventory_assets
     db.prepare(
       `UPDATE inventory_assets
-       SET nome = ?, ip_address = ?, localizacao = ?, asset_type = ?, grupo_id = ?,
+       SET nome = ?, ip_address = ?, localizacao = ?, asset_type = ?, monitoring_mode = ?, grupo_id = ?,
+           snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?,
            status_monitoramento = ?, updated_at = ?
        WHERE network_asset_id = ?`,
     ).run(
@@ -944,13 +975,18 @@ app.put(
       merged.ip_address.trim(),
       merged.location.trim(),
       merged.asset_type,
+      nextMonitoringMode,
       nextGrupoId,
+      nextSnmpEnabled,
+      nextSnmpVersion,
+      nextSnmpCommunity,
+      nextSnmpPort,
       nextMonitoring,
       new Date().toISOString(),
       assetId,
     );
 
-    if (ipChanged || snmpChanged) {
+    if (ipChanged || modeOrSnmpChanged) {
       if (ipChanged) clearAssetRuntime(assetId);
       await probeAssetImmediate(assetId, { suppressAlerts: true });
     }
@@ -969,6 +1005,7 @@ app.put(
         ip_address: existingAsset.ip_address,
         mac_address: existingAsset.mac_address ?? null,
         asset_type: existingAsset.asset_type,
+        monitoring_mode: existingAsset.monitoring_mode,
         localizacao: existingAsset.location,
         grupo_id: existingAsset.grupo_id ?? null,
         grupo_nome: existingAsset.grupo?.nome ?? null,
@@ -984,6 +1021,7 @@ app.put(
         ip_address: updatedAsset.ip_address,
         mac_address: updatedAsset.mac_address ?? null,
         asset_type: updatedAsset.asset_type,
+        monitoring_mode: updatedAsset.monitoring_mode,
         localizacao: updatedAsset.location,
         grupo_id: updatedAsset.grupo_id ?? null,
         grupo_nome: updatedAsset.grupo?.nome ?? null,
@@ -1077,14 +1115,19 @@ app.post(
 
     res.json({
       ok: true,
+      vendor: result.vendor,
       sys_name: result.sysName,
       sys_descr: result.sysDescr,
+      sys_object_id: result.sysObjectId,
+      sys_location: result.sysLocation,
+      firmware: result.firmware,
       uptime_sec: result.uptimeSec,
       cpu_usage: result.cpuUsage,
       memory_usage: result.memoryUsage,
       temperature_c: result.temperatureC,
       network_rx_mbps: result.networkRxMbps,
       network_tx_mbps: result.networkTxMbps,
+      active_interfaces: result.activeInterfaces,
     });
   },
 );
@@ -1270,6 +1313,23 @@ app.get('/api/logs', requireAuth, (req: AuthenticatedRequest, res: Response) => 
     .all(...params) as RawIncidentRow[];
 
   res.json({ logs: rows.map(mapIncidentRow) });
+});
+
+app.get('/api/logs/falhas', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const result = listAssetFailureLogs({
+    ativoId: req.query.ativo_id ? Number(req.query.ativo_id) : undefined,
+    grupoId: typeof req.query.grupo_id === 'string' ? req.query.grupo_id : undefined,
+    tipoMonitoramento:
+      typeof req.query.tipo_monitoramento === 'string' ? req.query.tipo_monitoramento : undefined,
+    tipoEvento: typeof req.query.tipo_evento === 'string' ? req.query.tipo_evento : undefined,
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+    endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    page: req.query.page ? Number(req.query.page) : 1,
+    pageSize: req.query.pageSize ? Number(req.query.pageSize) : 20,
+  });
+  res.json(result);
 });
 
 app.get(
@@ -1678,8 +1738,13 @@ app.post(
         localizacao: String(body.localizacao ?? ''),
         firmware: body.firmware !== undefined && body.firmware !== null ? String(body.firmware) : null,
         asset_type: body.asset_type,
+        monitoring_mode: body.monitoring_mode,
         status_monitoramento: body.status_monitoramento !== false,
         grupo_id: body.grupo_id !== undefined ? body.grupo_id : null,
+        snmp_enabled: body.snmp_enabled !== undefined ? Boolean(body.snmp_enabled) : undefined,
+        snmp_version: body.snmp_version,
+        snmp_community: body.snmp_community !== undefined ? String(body.snmp_community) : undefined,
+        snmp_port: body.snmp_port !== undefined ? Number(body.snmp_port) : undefined,
       },
       extractAuditContext(req),
     );
@@ -1718,9 +1783,14 @@ app.put(
               : String(body.firmware)
             : undefined,
         asset_type: body.asset_type,
+        monitoring_mode: body.monitoring_mode,
         status_monitoramento:
           body.status_monitoramento !== undefined ? Boolean(body.status_monitoramento) : undefined,
         grupo_id: body.grupo_id !== undefined ? body.grupo_id : undefined,
+        snmp_enabled: body.snmp_enabled !== undefined ? Boolean(body.snmp_enabled) : undefined,
+        snmp_version: body.snmp_version,
+        snmp_community: body.snmp_community !== undefined ? String(body.snmp_community) : undefined,
+        snmp_port: body.snmp_port !== undefined ? Number(body.snmp_port) : undefined,
       },
       extractAuditContext(req),
     );

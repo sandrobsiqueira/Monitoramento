@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   CheckCircle2,
   Download,
@@ -7,9 +8,11 @@ import {
   FileSpreadsheet,
   FileText,
   HardDrive,
+  Loader2,
   Pencil,
   Plus,
   Radar,
+  Radio,
   RefreshCw,
   Search,
   Square,
@@ -25,6 +28,9 @@ import type {
   InventoryAsset,
   InventoryAssetPayload,
   LocalSubnetOption,
+  MonitoringMode,
+  SnmpTestResponse,
+  SnmpVersion,
   UserRole,
 } from '../types/models';
 import { api } from '../services/api';
@@ -39,6 +45,8 @@ import {
   assetTypeLabel,
   canManageAssets,
   isValidCidrSubnet,
+  monitoringModeToAssetType,
+  resolveMonitoringMode,
   statusLabel,
   validateInventoryInput,
 } from '../utils/validation';
@@ -58,8 +66,12 @@ interface InventoryFormState {
   localizacao: string;
   firmware: string;
   asset_type: AssetType;
+  monitoring_mode: MonitoringMode;
   grupo_id: string;
   status_monitoramento: boolean;
+  snmp_version: SnmpVersion;
+  snmp_community: string;
+  snmp_port: number;
 }
 
 const EMPTY_FORM: InventoryFormState = {
@@ -71,8 +83,12 @@ const EMPTY_FORM: InventoryFormState = {
   localizacao: '',
   firmware: '',
   asset_type: 'servidor',
+  monitoring_mode: 'CLIENTE_PING',
   grupo_id: '',
   status_monitoramento: true,
+  snmp_version: '2c',
+  snmp_community: 'public',
+  snmp_port: 161,
 };
 
 export function DiscoveryInventoryView({
@@ -121,6 +137,10 @@ export function DiscoveryInventoryView({
   const [form, setForm] = useState<InventoryFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [collectingSnmp, setCollectingSnmp] = useState(false);
+  const [snmpProbeResult, setSnmpProbeResult] = useState<SnmpTestResponse | null>(null);
+  const [highlightSnmp, setHighlightSnmp] = useState(false);
+  const snmpSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Feedback global e exclusão
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -399,14 +419,26 @@ export function DiscoveryInventoryView({
     setEditingAsset(null);
     setForm(EMPTY_FORM);
     setFormError(null);
+    setSnmpProbeResult(null);
+    setHighlightSnmp(false);
     setModalOpen(true);
   }
 
-  function openRegisterFromDiscovery(device: DiscoveredDevice) {
+  function openRegisterFromDiscovery(
+    device: DiscoveredDevice,
+    options?: { focusSnmp?: boolean },
+  ) {
     if (device.inventory_asset) {
-      openEditModal(device.inventory_asset);
+      openEditModal(device.inventory_asset, options);
       return;
     }
+    const defaultMode: MonitoringMode = options?.focusSnmp
+      ? 'SNMP_PING'
+      : device.suggested_asset_type === 'switch'
+        ? 'SNMP_PING'
+        : device.suggested_asset_type === 'periferico'
+          ? 'SOMENTE_PING'
+          : 'CLIENTE_PING';
     setEditingAsset(null);
     setForm({
       nome: device.suggested_name,
@@ -416,15 +448,34 @@ export function DiscoveryInventoryView({
       modelo: device.modelo ?? '',
       localizacao: '',
       firmware: device.firmware ?? '',
-      asset_type: device.suggested_asset_type,
+      asset_type: options?.focusSnmp
+        ? monitoringModeToAssetType('SNMP_PING', device.suggested_asset_type)
+        : device.suggested_asset_type,
+      monitoring_mode: defaultMode,
       grupo_id: '',
       status_monitoramento: true,
+      snmp_version: '2c',
+      snmp_community: 'public',
+      snmp_port: 161,
     });
     setFormError(null);
+    setSnmpProbeResult(null);
+    setHighlightSnmp(Boolean(options?.focusSnmp));
     setModalOpen(true);
+    if (options?.focusSnmp) {
+      window.setTimeout(() => {
+        snmpSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    }
   }
 
-  function openEditModal(asset: InventoryAsset) {
+  function openEditModal(asset: InventoryAsset, options?: { focusSnmp?: boolean }) {
+    const currentMode = resolveMonitoringMode({
+      monitoring_mode: asset.monitoring_mode,
+      snmp_enabled: asset.snmp_enabled,
+      asset_type: asset.asset_type,
+    });
+    const mode: MonitoringMode = options?.focusSnmp ? 'SNMP_PING' : currentMode;
     setEditingAsset(asset);
     setForm({
       nome: asset.nome,
@@ -434,25 +485,79 @@ export function DiscoveryInventoryView({
       modelo: asset.modelo,
       localizacao: asset.localizacao,
       firmware: asset.firmware ?? '',
-      asset_type: asset.asset_type,
+      asset_type: options?.focusSnmp
+        ? monitoringModeToAssetType('SNMP_PING', asset.asset_type)
+        : asset.asset_type,
+      monitoring_mode: mode,
       grupo_id: asset.grupo_id ? String(asset.grupo_id) : '',
       status_monitoramento: asset.status_monitoramento,
+      snmp_version: asset.snmp_version === '1' ? '1' : '2c',
+      snmp_community: asset.snmp_community || 'public',
+      snmp_port: asset.snmp_port || 161,
     });
     setFormError(null);
+    setSnmpProbeResult(null);
+    setHighlightSnmp(Boolean(options?.focusSnmp));
     setModalOpen(true);
+    if (options?.focusSnmp) {
+      window.setTimeout(() => {
+        snmpSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    }
+  }
+
+  async function handleCollectSnmpInDiscovery() {
+    setSnmpProbeResult(null);
+    const targetIp = form.ip_address.trim();
+    if (!targetIp) {
+      setSnmpProbeResult({
+        ok: false,
+        error: 'Informe o Endereço IP do ativo antes de coletar via SNMP.',
+      });
+      return;
+    }
+
+    setCollectingSnmp(true);
+    try {
+      const res = await api.testSnmp({
+        ip_address: targetIp,
+        snmp_version: form.snmp_version,
+        snmp_community: form.snmp_community.trim() || 'public',
+        snmp_port: Number(form.snmp_port) || 161,
+      });
+      setSnmpProbeResult(res);
+
+      if (res.ok) {
+        setForm((prev) => ({
+          ...prev,
+          nome: res.sys_name?.trim() ? res.sys_name.trim() : prev.nome,
+          modelo: res.sys_descr?.trim() ? res.sys_descr.trim() : prev.modelo,
+          localizacao: res.sys_location?.trim() ? res.sys_location.trim() : prev.localizacao,
+          firmware: res.firmware?.trim() ? res.firmware.trim() : prev.firmware,
+        }));
+      }
+    } catch (err: unknown) {
+      setSnmpProbeResult({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Sem resposta SNMP no IP informado.',
+      });
+    } finally {
+      setCollectingSnmp(false);
+    }
   }
 
   async function handleSubmitForm(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
 
+    const resolvedAssetType = monitoringModeToAssetType(form.monitoring_mode, form.asset_type);
     const err = validateInventoryInput({
       nome: form.nome,
       ip_address: form.ip_address,
       mac_address: form.mac_address,
       fabricante: form.fabricante,
       localizacao: form.localizacao,
-      asset_type: form.asset_type,
+      asset_type: resolvedAssetType,
     });
     if (err) {
       setFormError(err);
@@ -467,9 +572,14 @@ export function DiscoveryInventoryView({
       modelo: form.modelo.trim(),
       localizacao: form.localizacao.trim(),
       firmware: form.firmware.trim() ? form.firmware.trim() : null,
-      asset_type: form.asset_type,
+      asset_type: resolvedAssetType,
+      monitoring_mode: form.monitoring_mode,
       grupo_id: form.grupo_id ? Number(form.grupo_id) : null,
       status_monitoramento: form.status_monitoramento,
+      snmp_enabled: form.monitoring_mode === 'SNMP_PING',
+      snmp_version: form.snmp_version,
+      snmp_community: form.snmp_community.trim() || 'public',
+      snmp_port: Number(form.snmp_port) || 161,
     };
 
     setSaving(true);
@@ -894,17 +1004,32 @@ export function DiscoveryInventoryView({
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => openRegisterFromDiscovery(dev)}
-                                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                                  dev.sync_status === 'pendente'
-                                    ? 'bg-sky-600 text-white hover:bg-sky-700'
-                                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                                }`}
-                              >
-                                {dev.sync_status === 'pendente' ? 'Cadastrar Ativo' : 'Editar'}
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  title="Configurar Monitoramento SNMP"
+                                  aria-label={`Configurar Monitoramento SNMP para ${dev.ip_address}`}
+                                  onClick={() => openRegisterFromDiscovery(dev, { focusSnmp: true })}
+                                  className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                    dev.inventory_asset?.monitoring_mode === 'SNMP_PING'
+                                      ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                      : 'border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700'
+                                  }`}
+                                >
+                                  <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openRegisterFromDiscovery(dev)}
+                                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                                    dev.sync_status === 'pendente'
+                                      ? 'bg-sky-600 text-white hover:bg-sky-700'
+                                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {dev.sync_status === 'pendente' ? 'Cadastrar Ativo' : 'Editar'}
+                                </button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -952,17 +1077,28 @@ export function DiscoveryInventoryView({
                         </p>
                       )}
                       {canEdit && (
-                        <button
-                          type="button"
-                          onClick={() => openRegisterFromDiscovery(dev)}
-                          className={`w-full min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                            dev.sync_status === 'pendente'
-                              ? 'bg-sky-600 text-white'
-                              : 'border border-slate-300 bg-white text-slate-700'
-                          }`}
-                        >
-                          {dev.sync_status === 'pendente' ? 'Cadastrar no Inventário' : 'Editar Cadastro'}
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            title="Configurar Monitoramento SNMP"
+                            onClick={() => openRegisterFromDiscovery(dev, { focusSnmp: true })}
+                            className="min-h-[38px] px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-800 text-xs font-semibold hover:bg-sky-100 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>SNMP</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRegisterFromDiscovery(dev)}
+                            className={`flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              dev.sync_status === 'pendente'
+                                ? 'bg-sky-600 text-white'
+                                : 'border border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            {dev.sync_status === 'pendente' ? 'Cadastrar no Inventário' : 'Editar Cadastro'}
+                          </button>
+                        </div>
                       )}
                     </div>
                   ))}
@@ -1171,6 +1307,24 @@ export function DiscoveryInventoryView({
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
+                                title="Configurar Monitoramento SNMP"
+                                aria-label={`Configurar Monitoramento SNMP de ${asset.nome}`}
+                                onClick={() => openEditModal(asset, { focusSnmp: true })}
+                                className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                  resolveMonitoringMode({
+                                    monitoring_mode: asset.monitoring_mode,
+                                    snmp_enabled: asset.snmp_enabled,
+                                    asset_type: asset.asset_type,
+                                  }) === 'SNMP_PING'
+                                    ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                    : 'border-slate-200 text-slate-600 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700'
+                                }`}
+                              >
+                                <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Editar Ativo"
                                 onClick={() => openEditModal(asset)}
                                 aria-label={`Editar ${asset.nome}`}
                                 className="w-8 h-8 rounded-lg border border-slate-200 inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
@@ -1179,6 +1333,7 @@ export function DiscoveryInventoryView({
                               </button>
                               <button
                                 type="button"
+                                title="Excluir Ativo"
                                 onClick={() => {
                                   setConfirmDelete(asset);
                                   setRemoveFromMonitoring(Boolean(asset.network_asset_id));
@@ -1229,6 +1384,15 @@ export function DiscoveryInventoryView({
                     )}
                     {canEdit && (
                       <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          title="Configurar Monitoramento SNMP"
+                          onClick={() => openEditModal(asset, { focusSnmp: true })}
+                          className="min-h-[36px] px-3 rounded-lg border border-sky-200 bg-sky-50 text-xs font-semibold text-sky-800 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>SNMP</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditModal(asset)}
@@ -1414,17 +1578,25 @@ export function DiscoveryInventoryView({
 
                 <div>
                   <label htmlFor="inv-type" className="block text-xs font-medium text-slate-700">
-                    Tipo no Monitoramento
+                    Tipo de Equipamento / Monitoramento
                   </label>
                   <select
                     id="inv-type"
-                    value={form.asset_type}
-                    onChange={(e) => setForm({ ...form, asset_type: e.target.value as AssetType })}
+                    value={form.monitoring_mode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as MonitoringMode;
+                      setForm({
+                        ...form,
+                        monitoring_mode: nextMode,
+                        asset_type: monitoringModeToAssetType(nextMode, form.asset_type),
+                      });
+                      setSnmpProbeResult(null);
+                    }}
                     className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
                   >
-                    <option value="servidor">Servidor (Telemetria + Ping)</option>
-                    <option value="switch">Switch / Roteador</option>
-                    <option value="periferico">Periférico (Somente Ping)</option>
+                    <option value="CLIENTE_PING">Telemetria Cliente + Ping</option>
+                    <option value="SNMP_PING">Telemetria SNMP + Ping</option>
+                    <option value="SOMENTE_PING">Somente Ping</option>
                   </select>
                 </div>
 
@@ -1444,6 +1616,162 @@ export function DiscoveryInventoryView({
                     className="mt-1"
                   />
                 </div>
+
+                {form.monitoring_mode === 'CLIENTE_PING' && (
+                  <div className="sm:col-span-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+                    <strong>Telemetria Cliente + Ping:</strong> requer o cliente/agente de telemetria instalado no host (<span className="font-mono">netpulse_local.py --agent</span>) ou monitoramento da máquina local.
+                  </div>
+                )}
+
+                {form.monitoring_mode !== 'SNMP_PING' && (
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+                    <span className="text-xs text-slate-600">
+                      Equipamento com suporte SNMP (Switch, Firewall, Nobreak, Câmera IP)?
+                    </span>
+                    <button
+                      type="button"
+                      title="Configurar Monitoramento SNMP"
+                      onClick={() => {
+                        setForm({
+                          ...form,
+                          monitoring_mode: 'SNMP_PING',
+                          asset_type: monitoringModeToAssetType('SNMP_PING', form.asset_type),
+                        });
+                        setHighlightSnmp(true);
+                        setSnmpProbeResult(null);
+                      }}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-sky-300 bg-sky-50 text-sky-800 text-xs font-semibold hover:bg-sky-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Configurar SNMP</span>
+                    </button>
+                  </div>
+                )}
+
+                {form.monitoring_mode === 'SNMP_PING' && (
+                  <div
+                    ref={snmpSectionRef}
+                    className={`sm:col-span-2 rounded-xl border p-3.5 space-y-3 transition-colors ${
+                      highlightSnmp
+                        ? 'border-sky-400 bg-sky-50/60 ring-2 ring-sky-500/15'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                        <Radio className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                        <span>Configuração SNMP (v1 / v2c)</span>
+                      </p>
+                      <button
+                        type="button"
+                        disabled={collectingSnmp}
+                        onClick={() => void handleCollectSnmpInDiscovery()}
+                        className="min-h-[34px] px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 text-sky-800 text-xs font-semibold hover:bg-sky-100 disabled:opacity-60 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        {collectingSnmp ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {collectingSnmp
+                            ? 'Coletando via SNMP...'
+                            : 'Testar e Coletar Métricas via SNMP'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-3">
+                        <label htmlFor="inv-snmp-ver" className="block text-xs font-medium text-slate-700">
+                          Versão SNMP
+                        </label>
+                        <select
+                          id="inv-snmp-ver"
+                          value={form.snmp_version}
+                          onChange={(e) =>
+                            setForm({ ...form, snmp_version: e.target.value as SnmpVersion })
+                          }
+                          className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          <option value="2c">SNMP v2c</option>
+                          <option value="1">SNMP v1</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-6">
+                        <label htmlFor="inv-snmp-comm" className="block text-xs font-medium text-slate-700">
+                          Community (Leitura)
+                        </label>
+                        <input
+                          id="inv-snmp-comm"
+                          type="text"
+                          value={form.snmp_community}
+                          onChange={(e) => setForm({ ...form, snmp_community: e.target.value })}
+                          placeholder="public"
+                          className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label htmlFor="inv-snmp-port" className="block text-xs font-medium text-slate-700">
+                          Porta UDP
+                        </label>
+                        <input
+                          id="inv-snmp-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={form.snmp_port}
+                          onChange={(e) => setForm({ ...form, snmp_port: Number(e.target.value) })}
+                          className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {snmpProbeResult && (
+                      <div
+                        role="status"
+                        className={`rounded-lg border px-3 py-2 text-xs flex items-start gap-2 ${
+                          snmpProbeResult.ok
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-red-50 border-red-200 text-red-900'
+                        }`}
+                      >
+                        {snmpProbeResult.ok ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+                        )}
+                        <div className="space-y-0.5 min-w-0">
+                          {snmpProbeResult.ok ? (
+                            <>
+                              <p className="font-semibold">
+                                SNMP coletado com sucesso! Campos preenchidos automaticamente.
+                                {snmpProbeResult.vendor ? ` (${snmpProbeResult.vendor})` : ''}
+                              </p>
+                              {snmpProbeResult.sys_descr && (
+                                <p className="font-mono text-[11px] opacity-85 truncate">
+                                  {snmpProbeResult.sys_descr}
+                                </p>
+                              )}
+                              <p className="font-mono text-[11px]">
+                                {snmpProbeResult.vendor === 'ups' ? 'Carga Saída' : 'CPU'}:{' '}
+                                {snmpProbeResult.cpu_usage !== null && snmpProbeResult.cpu_usage !== undefined ? `${snmpProbeResult.cpu_usage}%` : '—'} ·{' '}
+                                {snmpProbeResult.vendor === 'ups' ? 'Bateria' : 'Memória'}:{' '}
+                                {snmpProbeResult.memory_usage !== null && snmpProbeResult.memory_usage !== undefined ? `${snmpProbeResult.memory_usage}%` : '—'} ·{' '}
+                                {snmpProbeResult.vendor === 'ups' ? 'Temp. Bat.' : 'Temp.'}:{' '}
+                                {snmpProbeResult.temperature_c !== null && snmpProbeResult.temperature_c !== undefined ? `${snmpProbeResult.temperature_c}°C` : '—'}
+                              </p>
+                            </>
+                          ) : (
+                            <p className="leading-relaxed">{snmpProbeResult.error}</p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="sm:col-span-2">
                   <label className="w-full min-h-[38px] px-3 py-2 rounded-lg border border-sky-200 bg-sky-50 flex items-center gap-2.5 cursor-pointer">

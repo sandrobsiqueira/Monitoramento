@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  BatteryCharging,
   CheckCircle2,
   Cpu,
   HardDrive,
+  History,
   Mail,
   Monitor,
   Pause,
@@ -17,6 +20,7 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ActiveScreenAlert,
@@ -28,11 +32,13 @@ import type {
 } from '../types/models';
 import {
   alertModeLabel,
-  assetTypeLabel,
   canManageAssets,
   getAssetStatusDisplay,
+  monitoringModeLabel,
+  resolveMonitoringMode,
   statusLabel,
 } from '../utils/validation';
+import { FailureLogsPanel } from './FailureLogsPanel';
 import { GroupBadge, GroupIcon, GroupSelect } from './GroupIcon';
 
 interface MonitoringViewProps {
@@ -136,6 +142,7 @@ export function MonitoringView({
   onSelectAsset,
   onGoToAssets,
 }: MonitoringViewProps) {
+  const [activeTab, setActiveTab] = useState<'live' | 'failures'>('live');
   const [onlyFaults, setOnlyFaults] = useState(false);
   const [groupFilter, setGroupFilter] = useState<string>('todos');
   const [search, setSearch] = useState('');
@@ -189,8 +196,22 @@ export function MonitoringView({
     });
   }, [allAssets, onlyFaults, groupFilter, search]);
 
-  const telemetryAssets = filteredAssets.filter((a) => a.asset_type !== 'periferico');
-  const peripheralAssets = filteredAssets.filter((a) => a.asset_type === 'periferico');
+  const telemetryAssets = filteredAssets.filter(
+    (a) =>
+      resolveMonitoringMode({
+        monitoring_mode: a.monitoring_mode,
+        snmp_enabled: a.snmp_enabled,
+        asset_type: a.asset_type,
+      }) !== 'SOMENTE_PING',
+  );
+  const peripheralAssets = filteredAssets.filter(
+    (a) =>
+      resolveMonitoringMode({
+        monitoring_mode: a.monitoring_mode,
+        snmp_enabled: a.snmp_enabled,
+        asset_type: a.asset_type,
+      }) === 'SOMENTE_PING',
+  );
 
   async function handlePing(e: React.MouseEvent, assetId: number) {
     e.stopPropagation();
@@ -247,7 +268,39 @@ export function MonitoringView({
 
   return (
     <div className="space-y-6">
-      {/* Active On-Screen Alert Banner(s) */}
+      {/* Navegação interna: Monitoramento ao Vivo | Histórico de Falhas e Interrupções */}
+      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveTab('live')}
+          className={`min-h-[36px] px-3.5 py-1.5 text-xs rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+            activeTab === 'live'
+              ? 'bg-white text-slate-900 shadow-xs font-semibold'
+              : 'text-slate-600 hover:text-slate-900 font-medium'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+          <span>Monitoramento ao Vivo</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('failures')}
+          className={`min-h-[36px] px-3.5 py-1.5 text-xs rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+            activeTab === 'failures'
+              ? 'bg-white text-slate-900 shadow-xs font-semibold'
+              : 'text-slate-600 hover:text-slate-900 font-medium'
+          }`}
+        >
+          <History className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+          <span>Histórico de Falhas e Interrupções</span>
+        </button>
+      </div>
+
+      {activeTab === 'failures' ? (
+        <FailureLogsPanel assets={allAssets} groups={groups} />
+      ) : (
+        <>
+          {/* Active On-Screen Alert Banner(s) */}
       {alerts.length > 0 && (
         <section aria-label="Alertas ativos na tela" className="space-y-2.5">
           {alerts.map((alert) => {
@@ -537,7 +590,7 @@ export function MonitoringView({
         <section aria-labelledby="heading-telemetry" className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
             <h2 id="heading-telemetry" className="font-display text-base font-semibold text-slate-900">
-              Servidores e Switches — Telemetria Completa
+              Ativos com Telemetria (SNMP / Cliente) + Ping
             </h2>
             <p className="text-xs text-slate-500">
               Clique em um ativo para abrir gráficos ao vivo de CPU, memória, temperatura, rede e ping
@@ -549,6 +602,11 @@ export function MonitoringView({
               const isOffline = asset.status === 'offline';
               const isWarn = asset.status === 'alerta';
               const isBusy = busyAssetId === asset.id;
+              const assetMode = resolveMonitoringMode({
+                monitoring_mode: asset.monitoring_mode,
+                snmp_enabled: asset.snmp_enabled,
+                asset_type: asset.asset_type,
+              });
 
               return (
                 <article
@@ -567,12 +625,12 @@ export function MonitoringView({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                           <GroupBadge group={asset.grupo} size="xs" emptyVariant="pill" />
-                          <span>{assetTypeLabel(asset.asset_type)}</span>
+                          <span>{monitoringModeLabel(assetMode)}</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-slate-700">{asset.ip_address}</span>
                           <span aria-hidden="true">·</span>
                           <span className="truncate">{asset.location}</span>
-                          {asset.snmp_enabled && (
+                          {assetMode === 'SNMP_PING' && (
                             <span
                               title={
                                 asset.snmp_status === 'ok'
@@ -612,88 +670,90 @@ export function MonitoringView({
                     </span>
                   </div>
 
-                  {/* 5 Telemetry Readings: CPU, Memória, Temperatura, Rede, Ping */}
-                  <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    <div>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <Cpu className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>CPU</span>
-                      </p>
-                      <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                        {formatMetric(asset.cpu_usage, '%')}
-                      </p>
-                    </div>
+                  {/* 5 Telemetry Readings: CPU/Carga, Memória/Bateria, Temperatura, Rede, Ping */}
+                  {(() => {
+                    const isUps =
+                      asset.snmp_vendor === 'ups' ||
+                      /\b(nobreak|no-break|ups)\b/i.test(asset.grupo?.nome ?? '');
+                    return (
+                      <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div>
+                          <p className="text-xs text-slate-500 flex items-center gap-1">
+                            {isUps ? (
+                              <Zap className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            ) : (
+                              <Cpu className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            )}
+                            <span>{isUps ? 'Carga Saída' : 'CPU'}</span>
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                            {formatMetric(asset.cpu_usage, '%')}
+                          </p>
+                        </div>
 
-                    <div>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>Memória</span>
-                      </p>
-                      <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                        {formatMetric(asset.memory_usage, '%')}
-                      </p>
-                    </div>
+                        <div>
+                          <p className="text-xs text-slate-500 flex items-center gap-1">
+                            {isUps ? (
+                              <BatteryCharging className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            ) : (
+                              <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            )}
+                            <span>{isUps ? 'Bateria' : 'Memória'}</span>
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                            {formatMetric(asset.memory_usage, '%')}
+                          </p>
+                        </div>
 
-                    <div>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <Thermometer className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>Temp.</span>
-                      </p>
-                      <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                        {formatMetric(asset.temperature_c, '°C')}
-                      </p>
-                    </div>
+                        <div>
+                          <p className="text-xs text-slate-500 flex items-center gap-1">
+                            <Thermometer className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            <span>{isUps ? 'Temp. Bat.' : 'Temp.'}</span>
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                            {formatMetric(asset.temperature_c, '°C')}
+                          </p>
+                        </div>
 
-                    <div>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <Wifi className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>Rede</span>
-                      </p>
-                      <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                        {formatBandwidth(asset.network_rx_mbps)}
-                      </p>
-                    </div>
+                        <div>
+                          <p className="text-xs text-slate-500 flex items-center gap-1">
+                            <Wifi className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            <span>Rede</span>
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                            {formatBandwidth(asset.network_rx_mbps)}
+                          </p>
+                        </div>
 
-                    <div>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <Radio className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>Ping</span>
-                      </p>
-                      <p
-                        className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
-                          isOffline
-                            ? 'text-red-600'
-                            : isWarn
-                              ? 'text-amber-700'
-                              : 'text-slate-900'
-                        }`}
-                      >
-                        {asset.last_ping_ms !== null
-                          ? `${asset.last_ping_ms.toFixed(1)} ms`
-                          : 'Sem resposta'}
-                      </p>
-                    </div>
-                  </div>
+                        <div>
+                          <p className="text-xs text-slate-500 flex items-center gap-1">
+                            <Radio className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            <span>Ping</span>
+                          </p>
+                          <p
+                            className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                              isOffline
+                                ? 'text-red-600'
+                                : isWarn
+                                  ? 'text-amber-700'
+                                  : 'text-slate-900'
+                            }`}
+                          >
+                            {asset.last_ping_ms !== null
+                              ? `${asset.last_ping_ms.toFixed(1)} ms`
+                              : 'Sem resposta'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {!isOffline &&
-                    asset.cpu_usage === null &&
-                    asset.memory_usage === null &&
-                    asset.temperature_c === null && (
-                      <p
-                        className={`mt-2.5 text-[11px] border rounded-lg px-2.5 py-1.5 ${
-                          asset.snmp_enabled && asset.snmp_status === 'erro'
-                            ? 'text-amber-800 bg-amber-50 border-amber-200'
-                            : 'text-slate-500 bg-slate-50 border-slate-200'
-                        }`}
-                      >
-                        {asset.snmp_enabled && asset.snmp_status === 'erro' ? (
-                          asset.snmp_error ||
-                          'SNMP ativado, mas o dispositivo não respondeu na porta UDP 161.'
-                        ) : (
-                          <>
-                            Ping ICMP ativo. Para exibir CPU, memória, temperatura e tráfego de rede, ative o <strong>SNMP (v1/v2c)</strong> em <strong>Ativos → Editar</strong> ou execute o agente Python (<span className="font-mono">netpulse_local.py --agent</span>).
-                          </>
-                        )}
+                    assetMode === 'SNMP_PING' &&
+                    asset.snmp_status === 'erro' && (
+                      <p className="mt-2.5 text-[11px] border rounded-lg px-2.5 py-1.5 text-amber-800 bg-amber-50 border-amber-200">
+                        {asset.snmp_error ||
+                          `SNMP v${asset.snmp_version ?? '2c'} ativado, mas o dispositivo não respondeu na porta UDP ${asset.snmp_port ?? 161}.`}
                       </p>
                     )}
 
@@ -771,15 +831,15 @@ export function MonitoringView({
         </section>
       )}
 
-      {/* Section 2: Periféricos (Somente Ping — Perdas Gravadas no Banco) */}
+      {/* Section 2: Somente Ping (ICMP) */}
       {peripheralAssets.length > 0 && (
         <section aria-labelledby="heading-peripherals" className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
             <h2 id="heading-peripherals" className="font-display text-base font-semibold text-slate-900">
-              Periféricos — Monitoramento Exclusivo de Ping
+              Somente Ping — Monitoramento ICMP
             </h2>
             <p className="text-xs text-slate-500">
-              Perdas de ping gravam automaticamente a data da falha e o log no banco local
+              Ping ICMP ativo. Para exibir CPU, memória, temperatura e tráfego de rede, altere o modo para Telemetria SNMP + Ping ou Telemetria Cliente + Ping em Ativos → Editar.
             </p>
           </div>
 
@@ -978,6 +1038,8 @@ export function MonitoringView({
             </div>
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

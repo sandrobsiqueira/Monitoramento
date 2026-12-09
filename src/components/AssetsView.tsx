@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   Radar,
+  Radio,
   Search,
   Server,
   Trash2,
@@ -17,6 +18,7 @@ import type {
   AlertMode,
   AssetGroup,
   AssetType,
+  MonitoringMode,
   NetworkAsset,
   SnmpTestResponse,
   SnmpVersion,
@@ -25,7 +27,9 @@ import type { AppSection } from './AppShell';
 import { api } from '../services/api';
 import {
   alertModeLabel,
-  assetTypeLabel,
+  monitoringModeLabel,
+  monitoringModeToAssetType,
+  resolveMonitoringMode,
   validateAssetInput,
 } from '../utils/validation';
 import { GroupBadge, GroupIcon, GroupSelect } from './GroupIcon';
@@ -41,6 +45,7 @@ interface AssetsViewProps {
 interface AssetFormState {
   name: string;
   asset_type: AssetType;
+  monitoring_mode: MonitoringMode;
   ip_address: string;
   mac_address: string;
   location: string;
@@ -61,6 +66,7 @@ interface AssetFormState {
 const EMPTY_FORM: AssetFormState = {
   name: '',
   asset_type: 'servidor',
+  monitoring_mode: 'CLIENTE_PING',
   ip_address: '',
   mac_address: '',
   location: '',
@@ -93,6 +99,8 @@ export function AssetsView({
   const [saving, setSaving] = useState(false);
   const [testingSnmp, setTestingSnmp] = useState(false);
   const [snmpTestResult, setSnmpTestResult] = useState<SnmpTestResponse | null>(null);
+  const [highlightSnmp, setHighlightSnmp] = useState(false);
+  const snmpSectionRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -146,15 +154,25 @@ export function AssetsView({
     setEditingAsset(null);
     setForm(EMPTY_FORM);
     setSnmpTestResult(null);
+    setHighlightSnmp(false);
     setError(null);
     setModalOpen(true);
   }
 
-  function openEditModal(asset: NetworkAsset) {
+  function openEditModal(asset: NetworkAsset, options?: { focusSnmp?: boolean }) {
+    const currentMode = resolveMonitoringMode({
+      monitoring_mode: asset.monitoring_mode,
+      snmp_enabled: asset.snmp_enabled,
+      asset_type: asset.asset_type,
+    });
+    const mode: MonitoringMode = options?.focusSnmp ? 'SNMP_PING' : currentMode;
     setEditingAsset(asset);
     setForm({
       name: asset.name,
-      asset_type: asset.asset_type,
+      asset_type: options?.focusSnmp
+        ? monitoringModeToAssetType('SNMP_PING', asset.asset_type)
+        : asset.asset_type,
+      monitoring_mode: mode,
       ip_address: asset.ip_address,
       mac_address: asset.mac_address ?? '',
       location: asset.location,
@@ -166,14 +184,20 @@ export function AssetsView({
       ping_threshold_ms: asset.ping_threshold_ms,
       monitoring_enabled: asset.monitoring_enabled,
       grupo_id: asset.grupo_id ? String(asset.grupo_id) : '',
-      snmp_enabled: Boolean(asset.snmp_enabled),
+      snmp_enabled: mode === 'SNMP_PING',
       snmp_version: asset.snmp_version === '1' ? '1' : '2c',
       snmp_community: asset.snmp_community || 'public',
       snmp_port: asset.snmp_port || 161,
     });
     setSnmpTestResult(null);
+    setHighlightSnmp(Boolean(options?.focusSnmp));
     setError(null);
     setModalOpen(true);
+    if (options?.focusSnmp) {
+      window.setTimeout(() => {
+        snmpSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    }
   }
 
   async function handleTestSnmp() {
@@ -207,7 +231,14 @@ export function AssetsView({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    const validationErr = validateAssetInput(form);
+    const resolvedAssetType = monitoringModeToAssetType(
+      form.monitoring_mode,
+      editingAsset?.asset_type,
+    );
+    const validationErr = validateAssetInput({
+      ...form,
+      asset_type: resolvedAssetType,
+    });
     if (validationErr) {
       setError(validationErr);
       return;
@@ -215,6 +246,9 @@ export function AssetsView({
 
     const payload = {
       ...form,
+      asset_type: resolvedAssetType,
+      monitoring_mode: form.monitoring_mode,
+      snmp_enabled: form.monitoring_mode === 'SNMP_PING',
       mac_address: form.mac_address.trim() ? form.mac_address.trim() : null,
       grupo_id: form.grupo_id ? Number(form.grupo_id) : null,
       snmp_community: form.snmp_community.trim() || 'public',
@@ -252,7 +286,9 @@ export function AssetsView({
   }
 
   const requiresEmail = form.alert_mode === 'email' || form.alert_mode === 'ambos';
-  const isPeripheral = form.asset_type === 'periferico';
+  const isPingOnly = form.monitoring_mode === 'SOMENTE_PING';
+  const isSnmpMode = form.monitoring_mode === 'SNMP_PING';
+  const isClientMode = form.monitoring_mode === 'CLIENTE_PING';
 
   return (
     <div className="space-y-5">
@@ -434,7 +470,7 @@ export function AssetsView({
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Ativo</th>
                     <th className="py-3 px-4">Grupo</th>
-                    <th className="py-3 px-4">Tipo</th>
+                    <th className="py-3 px-4">Monitoramento</th>
                     <th className="py-3 px-4">IP / Host</th>
                     <th className="py-3 px-4">MAC Address</th>
                     <th className="py-3 px-4">Localização</th>
@@ -466,7 +502,13 @@ export function AssetsView({
                         <GroupBadge group={asset.grupo} size="sm" />
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {assetTypeLabel(asset.asset_type)}
+                        {monitoringModeLabel(
+                          resolveMonitoringMode({
+                            monitoring_mode: asset.monitoring_mode,
+                            snmp_enabled: asset.snmp_enabled,
+                            asset_type: asset.asset_type,
+                          }),
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                         {asset.ip_address}
@@ -508,6 +550,24 @@ export function AssetsView({
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              title="Configurar Monitoramento SNMP"
+                              aria-label={`Configurar Monitoramento SNMP de ${asset.name}`}
+                              onClick={() => openEditModal(asset, { focusSnmp: true })}
+                              className={`w-9 h-9 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                resolveMonitoringMode({
+                                  monitoring_mode: asset.monitoring_mode,
+                                  snmp_enabled: asset.snmp_enabled,
+                                  asset_type: asset.asset_type,
+                                }) === 'SNMP_PING'
+                                  ? 'text-sky-600 bg-sky-50 hover:bg-sky-100'
+                                  : 'text-slate-600 hover:bg-sky-50 hover:text-sky-700'
+                              }`}
+                            >
+                              <Radio className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Editar Ativo"
                               aria-label={`Editar ativo ${asset.name}`}
                               onClick={() => openEditModal(asset)}
                               className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
@@ -516,6 +576,7 @@ export function AssetsView({
                             </button>
                             <button
                               type="button"
+                              title="Excluir Ativo"
                               aria-label={`Excluir ativo ${asset.name}`}
                               onClick={() => setConfirmDeleteId(asset.id)}
                               className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
@@ -542,8 +603,14 @@ export function AssetsView({
                         <GroupBadge group={asset.grupo} size="xs" />
                       </div>
                       <p className="text-xs text-slate-500">
-                        {assetTypeLabel(asset.asset_type)} ·{' '}
-                        <span className="font-mono text-slate-700">{asset.ip_address}</span>
+                        {monitoringModeLabel(
+                          resolveMonitoringMode({
+                            monitoring_mode: asset.monitoring_mode,
+                            snmp_enabled: asset.snmp_enabled,
+                            asset_type: asset.asset_type,
+                          }),
+                        )}{' '}
+                        · <span className="font-mono text-slate-700">{asset.ip_address}</span>
                       </p>
                       {asset.mac_address && (
                         <p className="text-xs font-mono text-slate-500">
@@ -560,6 +627,15 @@ export function AssetsView({
                     {asset.alert_email ? ` (${asset.alert_email})` : ''}
                   </p>
                   <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      title="Configurar Monitoramento SNMP"
+                      onClick={() => openEditModal(asset, { focusSnmp: true })}
+                      className="min-h-[40px] px-3 rounded-lg border border-sky-200 bg-sky-50 text-xs font-semibold text-sky-800 hover:bg-sky-100 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>SNMP</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => openEditModal(asset)}
@@ -645,22 +721,35 @@ export function AssetsView({
 
                 <div>
                   <label htmlFor="asset-type" className="block text-sm font-medium text-slate-700">
-                    Tipo de Equipamento
+                    Tipo de Equipamento / Monitoramento
                   </label>
                   <select
                     id="asset-type"
-                    value={form.asset_type}
-                    onChange={(e) =>
-                      setForm({ ...form, asset_type: e.target.value as AssetType })
-                    }
+                    value={form.monitoring_mode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as MonitoringMode;
+                      setForm({
+                        ...form,
+                        monitoring_mode: nextMode,
+                        asset_type: monitoringModeToAssetType(nextMode, form.asset_type),
+                        snmp_enabled: nextMode === 'SNMP_PING',
+                      });
+                      setSnmpTestResult(null);
+                    }}
                     className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
                   >
-                    <option value="servidor">Servidor (Telemetria + Ping)</option>
-                    <option value="switch">Switch (Telemetria + Ping)</option>
-                    <option value="periferico">Periférico (Somente Ping / Log no Banco)</option>
+                    <option value="CLIENTE_PING">Telemetria Cliente + Ping</option>
+                    <option value="SNMP_PING">Telemetria SNMP + Ping</option>
+                    <option value="SOMENTE_PING">Somente Ping</option>
                   </select>
                 </div>
               </div>
+
+              {isClientMode && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+                  <strong>Telemetria Cliente + Ping:</strong> requer o cliente/agente de telemetria instalado no host (<span className="font-mono">netpulse_local.py --agent</span>) ou monitoramento da máquina local.
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -726,27 +815,46 @@ export function AssetsView({
                 </div>
               </div>
 
-              {/* Coleta de Métricas via SNMP (v1 / v2c) */}
-              <div className="pt-2 border-t border-slate-200 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={form.snmp_enabled}
-                      onChange={(e) => {
-                        setForm({ ...form, snmp_enabled: e.target.checked });
-                        setSnmpTestResult(null);
-                      }}
-                      className="rounded border-slate-300 text-sky-600 focus:ring-sky-600"
-                    />
-                    <span className="text-sm font-medium text-slate-800">
-                      Coletar métricas via SNMP (CPU, Memória, Temp., Tráfego e Uptime)
-                    </span>
-                  </label>
+              {/* Configuração SNMP — exibida automaticamente quando Telemetria SNMP + Ping estiver selecionada */}
+              {!isSnmpMode && (
+                <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500">
+                    Deseja monitorar CPU, memória, temperatura, tráfego ou nobreak via SNMP?
+                  </span>
+                  <button
+                    type="button"
+                    title="Configurar Monitoramento SNMP"
+                    onClick={() => {
+                      setForm({
+                        ...form,
+                        monitoring_mode: 'SNMP_PING',
+                        asset_type: monitoringModeToAssetType('SNMP_PING', form.asset_type),
+                        snmp_enabled: true,
+                      });
+                      setHighlightSnmp(true);
+                      setSnmpTestResult(null);
+                    }}
+                    className="min-h-[34px] px-3 py-1 rounded-lg border border-sky-300 bg-sky-50 text-sky-800 text-xs font-semibold hover:bg-sky-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Configurar SNMP</span>
+                  </button>
                 </div>
+              )}
 
-                {form.snmp_enabled && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+              {isSnmpMode && (
+                <div ref={snmpSectionRef} className="pt-2 border-t border-slate-200 space-y-3">
+                  <div
+                    className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                      highlightSnmp
+                        ? 'border-sky-400 bg-sky-50/60 ring-2 ring-sky-500/15'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                      <Radio className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                      <span>Configuração SNMP (CPU, Memória, Temperatura, Tráfego, Nobreak e Uptime)</span>
+                    </p>
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                       <div className="sm:col-span-3">
                         <label htmlFor="asset-snmp-ver" className="block text-xs font-medium text-slate-700">
@@ -831,6 +939,7 @@ export function AssetsView({
                               <p className="font-semibold">
                                 SNMP respondeu com sucesso!
                                 {snmpTestResult.sys_name ? ` (${snmpTestResult.sys_name})` : ''}
+                                {snmpTestResult.vendor ? ` · Perfil: ${snmpTestResult.vendor}` : ''}
                               </p>
                               {snmpTestResult.sys_descr && (
                                 <p className="font-mono text-[11px] opacity-85 truncate">
@@ -838,9 +947,12 @@ export function AssetsView({
                                 </p>
                               )}
                               <p className="font-mono text-[11px]">
-                                CPU: {snmpTestResult.cpu_usage !== null && snmpTestResult.cpu_usage !== undefined ? `${snmpTestResult.cpu_usage}%` : '—'} ·
-                                {' '}Memória: {snmpTestResult.memory_usage !== null && snmpTestResult.memory_usage !== undefined ? `${snmpTestResult.memory_usage}%` : '—'} ·
-                                {' '}Temp.: {snmpTestResult.temperature_c !== null && snmpTestResult.temperature_c !== undefined ? `${snmpTestResult.temperature_c}°C` : '—'}
+                                {snmpTestResult.vendor === 'ups' ? 'Carga Saída' : 'CPU'}:{' '}
+                                {snmpTestResult.cpu_usage !== null && snmpTestResult.cpu_usage !== undefined ? `${snmpTestResult.cpu_usage}%` : '—'} ·{' '}
+                                {snmpTestResult.vendor === 'ups' ? 'Bateria' : 'Memória'}:{' '}
+                                {snmpTestResult.memory_usage !== null && snmpTestResult.memory_usage !== undefined ? `${snmpTestResult.memory_usage}%` : '—'} ·{' '}
+                                {snmpTestResult.vendor === 'ups' ? 'Temp. Bat.' : 'Temp.'}:{' '}
+                                {snmpTestResult.temperature_c !== null && snmpTestResult.temperature_c !== undefined ? `${snmpTestResult.temperature_c}°C` : '—'}
                               </p>
                             </>
                           ) : (
@@ -850,8 +962,8 @@ export function AssetsView({
                       </div>
                     )}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {/* Alert Type Configuration */}
               <div className="pt-2 border-t border-slate-200 space-y-4">
@@ -913,12 +1025,12 @@ export function AssetsView({
               {/* Thresholds */}
               <div className="pt-2 border-t border-slate-200">
                 <p className="text-xs font-medium text-slate-600">
-                  {isPeripheral
-                    ? 'Limiar de Latência de Ping (Periféricos gravam perdas de ping apenas no banco local)'
+                  {isPingOnly
+                    ? 'Limiar de Latência de Ping (Modo Somente Ping monitora apenas conectividade ICMP e latência)'
                     : 'Limiares de Alerta de Telemetria'}
                 </p>
                 <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {!isPeripheral && (
+                  {!isPingOnly && (
                     <>
                       <div>
                         <label htmlFor="asset-cpu-lim" className="block text-xs font-medium text-slate-600">

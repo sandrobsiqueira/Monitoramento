@@ -1,11 +1,13 @@
 import type {
   ActiveScreenAlert,
+  FailureEventType,
+  MonitoringMode,
   NetworkAsset,
   SnmpRuntimeStatus,
   TelemetryPoint,
   TelemetrySource,
 } from '../types/models';
-import { evaluateAssetStatus } from '../utils/validation';
+import { evaluateAssetStatus, resolveMonitoringMode } from '../utils/validation';
 import { db, mapAssetRow, type RawAssetRow } from './db';
 import {
   dispatchEmailNotification,
@@ -16,7 +18,7 @@ import {
   isLocalHostTarget,
   probeHost,
 } from './networkProbe';
-import { collectSnmpTelemetry } from './snmpClient';
+import { clearSnmpTrafficBaseline, collectSnmpTelemetry } from './snmpClient';
 
 export { dispatchEmailNotification, isSmtpConfigured };
 
@@ -47,6 +49,7 @@ interface StoredRemoteTelemetry {
 
 interface SnmpRuntimeState {
   status: SnmpRuntimeStatus;
+  vendor: string | null;
   sysDescr: string | null;
   uptimeSec: number | null;
   error: string | null;
@@ -103,21 +106,103 @@ export function isAssetSimulatedFault(assetId: number): boolean {
   return state.forcedOfflineIds.has(assetId);
 }
 
+function openAssetFailureLog(params: {
+  assetId: number;
+  assetName: string;
+  assetIp: string;
+  monitoringMode: MonitoringMode;
+  eventType: Exclude<FailureEventType, 'RECUPERACAO'>;
+  errorMessage: string;
+  nowIso: string;
+}): void {
+  const existingOpen = db
+    .prepare(
+      `SELECT id FROM logs_falhas_ativos
+       WHERE ativo_id = ? AND tipo_evento = ? AND fim_falha IS NULL
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(params.assetId, params.eventType) as { id: number } | undefined;
+
+  if (existingOpen) {
+    // Evita duplicar linhas a cada ciclo de coleta enquanto a mesma falha persistir
+    return;
+  }
+
+  db.prepare(
+    `INSERT INTO logs_falhas_ativos (
+       ativo_id, ativo_nome, ativo_ip, tipo_monitoramento, tipo_evento,
+       mensagem_erro, inicio_falha, fim_falha, duracao_segundos
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+  ).run(
+    params.assetId,
+    params.assetName,
+    params.assetIp,
+    params.monitoringMode,
+    params.eventType,
+    params.errorMessage,
+    params.nowIso,
+  );
+}
+
+function closeAssetFailureLogs(
+  assetId: number,
+  eventTypes: Array<Exclude<FailureEventType, 'RECUPERACAO'>>,
+  nowIso: string,
+): void {
+  if (eventTypes.length === 0) return;
+  const placeholders = eventTypes.map(() => '?').join(', ');
+  const openRows = db
+    .prepare(
+      `SELECT id, inicio_falha FROM logs_falhas_ativos
+       WHERE ativo_id = ? AND tipo_evento IN (${placeholders}) AND fim_falha IS NULL`,
+    )
+    .all(assetId, ...eventTypes) as Array<{ id: number; inicio_falha: string }>;
+
+  if (openRows.length === 0) return;
+
+  const nowMs = Date.parse(nowIso);
+  const updateStmt = db.prepare(
+    `UPDATE logs_falhas_ativos
+     SET fim_falha = ?, duracao_segundos = ?
+     WHERE id = ?`,
+  );
+
+  for (const row of openRows) {
+    const startMs = Date.parse(row.inicio_falha);
+    const durationSec = Number.isFinite(startMs)
+      ? Math.max(1, Math.round((nowMs - startMs) / 1000))
+      : 1;
+    updateStmt.run(nowIso, durationSec, row.id);
+  }
+}
+
 export function enrichAssetWithRuntime(asset: NetworkAsset): NetworkAsset {
   const snmpRt = state.snmpRuntimeByAsset.get(asset.id);
-  const defaultSource: TelemetrySource = asset.snmp_enabled
+  const mode = resolveMonitoringMode({
+    monitoring_mode: asset.monitoring_mode,
+    snmp_enabled: asset.snmp_enabled,
+    asset_type: asset.asset_type,
+  });
+
+  const isSnmpMode = mode === 'SNMP_PING';
+  const defaultSource: TelemetrySource = isSnmpMode
     ? 'snmp'
-    : isLocalHostTarget(asset.ip_address)
-      ? 'local'
+    : mode === 'CLIENTE_PING'
+      ? isLocalHostTarget(asset.ip_address)
+        ? 'local'
+        : 'agente'
       : 'ping';
 
   return {
     ...asset,
+    monitoring_mode: mode,
+    snmp_enabled: isSnmpMode,
     simulated_fault: state.forcedOfflineIds.has(asset.id),
-    snmp_status: asset.snmp_enabled ? snmpRt?.status ?? 'inativo' : 'inativo',
-    snmp_sys_descr: snmpRt?.sysDescr ?? null,
-    snmp_uptime_sec: snmpRt?.uptimeSec ?? null,
-    snmp_error: asset.snmp_enabled ? snmpRt?.error ?? null : null,
+    snmp_status: isSnmpMode ? snmpRt?.status ?? 'inativo' : 'inativo',
+    snmp_vendor: isSnmpMode ? snmpRt?.vendor ?? null : null,
+    snmp_sys_descr: isSnmpMode ? snmpRt?.sysDescr ?? null : null,
+    snmp_uptime_sec: isSnmpMode ? snmpRt?.uptimeSec ?? null : null,
+    snmp_error: isSnmpMode ? snmpRt?.error ?? null : null,
     telemetry_source: snmpRt?.source ?? defaultSource,
   };
 }
@@ -174,6 +259,11 @@ async function sampleAsset(
       return enrichAssetWithRuntime(asset);
     }
     const freshAsset = mapAssetRow(freshRow);
+    const mode = resolveMonitoringMode({
+      monitoring_mode: freshAsset.monitoring_mode,
+      snmp_enabled: freshAsset.snmp_enabled,
+      asset_type: freshAsset.asset_type,
+    });
 
     let nextCpu: number | null = null;
     let nextMem: number | null = null;
@@ -181,9 +271,13 @@ async function sampleAsset(
     let nextRx: number | null = null;
     let nextTx: number | null = null;
     let telemetrySource: TelemetrySource = 'ping';
+    let snmpFailedThisCycle = false;
+    let snmpErrorMsg: string | null = null;
+    let clientFailedThisCycle = false;
+    let clientErrorMsg: string | null = null;
 
     if (pingOk) {
-      if (freshAsset.snmp_enabled) {
+      if (mode === 'SNMP_PING') {
         const snmpData = await collectSnmpTelemetry(freshAsset.id, {
           host: freshAsset.ip_address,
           port: freshAsset.snmp_port ?? 161,
@@ -193,35 +287,32 @@ async function sampleAsset(
 
         if (snmpData.ok) {
           telemetrySource = 'snmp';
-          if (freshAsset.asset_type !== 'periferico') {
-            nextCpu = snmpData.cpuUsage;
-            nextMem = snmpData.memoryUsage;
-            nextTemp = snmpData.temperatureC;
-            nextRx = snmpData.networkRxMbps;
-            nextTx = snmpData.networkTxMbps;
-          }
+          nextCpu = snmpData.cpuUsage;
+          nextMem = snmpData.memoryUsage;
+          nextTemp = snmpData.temperatureC;
+          nextRx = snmpData.networkRxMbps;
+          nextTx = snmpData.networkTxMbps;
           state.snmpRuntimeByAsset.set(freshAsset.id, {
             status: 'ok',
+            vendor: snmpData.vendor,
             sysDescr: snmpData.sysDescr,
             uptimeSec: snmpData.uptimeSec,
             error: null,
             source: 'snmp',
           });
         } else {
+          snmpFailedThisCycle = true;
+          snmpErrorMsg = snmpData.error ?? 'Sem resposta SNMP na porta configurada.';
           state.snmpRuntimeByAsset.set(freshAsset.id, {
             status: 'erro',
+            vendor: null,
             sysDescr: null,
             uptimeSec: null,
-            error: snmpData.error ?? 'Sem resposta SNMP.',
-            source: 'ping',
+            error: snmpErrorMsg,
+            source: 'snmp',
           });
         }
-      } else {
-        state.snmpRuntimeByAsset.delete(freshAsset.id);
-      }
-
-      // Fallback / coleta local ou agente Python para servidores/switches sem métricas SNMP
-      if (freshAsset.asset_type !== 'periferico' && telemetrySource !== 'snmp') {
+      } else if (mode === 'CLIENTE_PING') {
         if (isLocalHostTarget(freshAsset.ip_address)) {
           const localStats = await collectLocalHostTelemetry();
           nextCpu = localStats.cpuUsage;
@@ -239,30 +330,40 @@ async function sampleAsset(
             nextRx = remote.networkRxMbps;
             nextTx = remote.networkTxMbps;
             telemetrySource = 'agente';
+          } else if (remote) {
+            clientFailedThisCycle = true;
+            clientErrorMsg = `Agente cliente sem envio de telemetria há mais de ${Math.round(REMOTE_TELEMETRY_TTL_MS / 1000)}s.`;
+            telemetrySource = 'agente';
+          } else {
+            telemetrySource = 'agente';
           }
         }
-        if (!freshAsset.snmp_enabled) {
-          state.snmpRuntimeByAsset.set(freshAsset.id, {
-            status: 'inativo',
-            sysDescr: null,
-            uptimeSec: null,
-            error: null,
-            source: telemetrySource,
-          });
-        }
+        state.snmpRuntimeByAsset.set(freshAsset.id, {
+          status: 'inativo',
+          vendor: null,
+          sysDescr: null,
+          uptimeSec: null,
+          error: null,
+          source: telemetrySource,
+        });
+      } else {
+        // SOMENTE_PING: respeita estritamente o modo escolhido (apenas ICMP/latência)
+        telemetrySource = 'ping';
+        state.snmpRuntimeByAsset.delete(freshAsset.id);
       }
-    } else if (freshAsset.snmp_enabled) {
+    } else if (mode === 'SNMP_PING') {
       state.snmpRuntimeByAsset.set(freshAsset.id, {
         status: 'erro',
+        vendor: null,
         sysDescr: null,
         uptimeSec: null,
         error: 'Ativo sem resposta ICMP (offline).',
-        source: 'ping',
+        source: 'snmp',
       });
     }
 
     const evaluation = evaluateAssetStatus({
-      assetType: freshAsset.asset_type,
+      assetType: mode === 'SOMENTE_PING' ? 'periferico' : freshAsset.asset_type === 'periferico' ? 'servidor' : freshAsset.asset_type,
       pingOk,
       pingMs: nextPing,
       cpuUsage: nextCpu,
@@ -275,6 +376,55 @@ async function sampleAsset(
     const previousStatus = freshAsset.status;
     const isInitialCheck = freshAsset.last_checked_at === null || Boolean(options.suppressAlerts);
     let downtimeStartedAt = freshAsset.downtime_started_at;
+
+    // Registro estruturado e deduplicado em logs_falhas_ativos
+    if (!isInitialCheck) {
+      if (evaluation.status === 'offline') {
+        const errText = probeError ?? evaluation.alertReason ?? 'Perda total de resposta ICMP.';
+        const isTimeout = /timeout|esgotad|timed out/i.test(errText);
+        openAssetFailureLog({
+          assetId: freshAsset.id,
+          assetName: freshAsset.name,
+          assetIp: freshAsset.ip_address,
+          monitoringMode: mode,
+          eventType: isTimeout ? 'TIMEOUT' : 'QUEDA',
+          errorMessage: errText,
+          nowIso,
+        });
+      } else {
+        closeAssetFailureLogs(freshAsset.id, ['QUEDA', 'TIMEOUT'], nowIso);
+
+        if (mode === 'SNMP_PING') {
+          if (snmpFailedThisCycle) {
+            openAssetFailureLog({
+              assetId: freshAsset.id,
+              assetName: freshAsset.name,
+              assetIp: freshAsset.ip_address,
+              monitoringMode: mode,
+              eventType: 'FALHA_SNMP',
+              errorMessage: snmpErrorMsg ?? 'Falha na coleta SNMP.',
+              nowIso,
+            });
+          } else {
+            closeAssetFailureLogs(freshAsset.id, ['FALHA_SNMP'], nowIso);
+          }
+        } else if (mode === 'CLIENTE_PING') {
+          if (clientFailedThisCycle) {
+            openAssetFailureLog({
+              assetId: freshAsset.id,
+              assetName: freshAsset.name,
+              assetIp: freshAsset.ip_address,
+              monitoringMode: mode,
+              eventType: 'FALHA_CLIENTE',
+              errorMessage: clientErrorMsg ?? 'Agente cliente sem resposta.',
+              nowIso,
+            });
+          } else {
+            closeAssetFailureLogs(freshAsset.id, ['FALHA_CLIENTE'], nowIso);
+          }
+        }
+      }
+    }
 
     if (evaluation.status === 'offline') {
       if (!downtimeStartedAt) {
@@ -598,6 +748,7 @@ export function clearAssetRuntime(assetId: number): void {
   state.lastSampledMsByAsset.delete(assetId);
   state.remoteTelemetryByAsset.delete(assetId);
   state.snmpRuntimeByAsset.delete(assetId);
+  clearSnmpTrafficBaseline(assetId);
 }
 
 function sanitizeMetric(val: unknown, min: number, max: number): number | null {

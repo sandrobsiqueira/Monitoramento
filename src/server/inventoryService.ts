@@ -1,5 +1,16 @@
-import type { AssetType, InventoryAsset, InventoryAssetPayload } from '../types/models';
-import { normalizeMacAddress, validateInventoryInput } from '../utils/validation';
+import type {
+  AssetType,
+  InventoryAsset,
+  InventoryAssetPayload,
+  MonitoringMode,
+  SnmpVersion,
+} from '../types/models';
+import {
+  monitoringModeToAssetType,
+  normalizeMacAddress,
+  resolveMonitoringMode,
+  validateInventoryInput,
+} from '../utils/validation';
 import { groupExists } from './assetGroupService';
 import { recordAuditLog, type AuditContext } from './auditService';
 import { db, mapInventoryRow, type RawAssetRow, type RawInventoryRow } from './db';
@@ -35,10 +46,15 @@ function buildAuditSnapshot(asset: InventoryAsset): Record<string, unknown> {
     localizacao: asset.localizacao,
     firmware: asset.firmware,
     asset_type: asset.asset_type,
+    monitoring_mode: asset.monitoring_mode,
     grupo_id: asset.grupo_id,
     grupo_nome: asset.grupo?.nome ?? null,
     status_monitoramento: asset.status_monitoramento,
     network_asset_id: asset.network_asset_id,
+    snmp_enabled: Boolean(asset.snmp_enabled),
+    snmp_version: asset.snmp_version ?? '2c',
+    snmp_port: asset.snmp_port ?? 161,
+    snmp_community: asset.snmp_enabled ? '********' : null,
   };
 }
 
@@ -85,8 +101,13 @@ async function syncMonitoringRecord(params: {
   mac_address: string;
   localizacao: string;
   asset_type: AssetType;
+  monitoring_mode: MonitoringMode;
   grupo_id: number | null;
   status_monitoramento: boolean;
+  snmp_enabled: boolean;
+  snmp_version: SnmpVersion;
+  snmp_community: string;
+  snmp_port: number;
 }): Promise<number | null> {
   const existingRow = params.existingNetworkAssetId
     ? (db
@@ -94,20 +115,40 @@ async function syncMonitoringRecord(params: {
         .get(params.existingNetworkAssetId) as RawAssetRow | undefined)
     : undefined;
 
+  const isSnmp = params.monitoring_mode === 'SNMP_PING' || params.snmp_enabled;
+  const isPingOnly = params.monitoring_mode === 'SOMENTE_PING';
+
   if (params.status_monitoramento) {
     if (existingRow) {
       const ipChanged = existingRow.ip_address !== params.ip_address;
       db.prepare(
         `UPDATE network_assets
-         SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, grupo_id = ?, monitoring_enabled = 1
+         SET name = ?, asset_type = ?, monitoring_mode = ?, ip_address = ?, mac_address = ?,
+             location = ?, grupo_id = ?, monitoring_enabled = 1,
+             snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?,
+             cpu_usage = CASE WHEN ? = 1 THEN NULL ELSE cpu_usage END,
+             memory_usage = CASE WHEN ? = 1 THEN NULL ELSE memory_usage END,
+             temperature_c = CASE WHEN ? = 1 THEN NULL ELSE temperature_c END,
+             network_rx_mbps = CASE WHEN ? = 1 THEN NULL ELSE network_rx_mbps END,
+             network_tx_mbps = CASE WHEN ? = 1 THEN NULL ELSE network_tx_mbps END
          WHERE id = ?`,
       ).run(
         params.nome,
         params.asset_type,
+        params.monitoring_mode,
         params.ip_address,
         params.mac_address,
         params.localizacao,
         params.grupo_id,
+        isSnmp ? 1 : 0,
+        params.snmp_version,
+        params.snmp_community,
+        params.snmp_port,
+        isPingOnly ? 1 : 0,
+        isPingOnly ? 1 : 0,
+        isPingOnly ? 1 : 0,
+        isPingOnly ? 1 : 0,
+        isPingOnly ? 1 : 0,
         existingRow.id,
       );
       if (ipChanged) {
@@ -124,14 +165,21 @@ async function syncMonitoringRecord(params: {
     if (sameIpRow) {
       db.prepare(
         `UPDATE network_assets
-         SET name = ?, asset_type = ?, mac_address = ?, location = ?, grupo_id = ?, monitoring_enabled = 1
+         SET name = ?, asset_type = ?, monitoring_mode = ?, mac_address = ?, location = ?,
+             grupo_id = ?, monitoring_enabled = 1,
+             snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?
          WHERE id = ?`,
       ).run(
         params.nome,
         params.asset_type,
+        params.monitoring_mode,
         params.mac_address,
         params.localizacao,
         params.grupo_id,
+        isSnmp ? 1 : 0,
+        params.snmp_version,
+        params.snmp_community,
+        params.snmp_port,
         sameIpRow.id,
       );
       await probeAssetImmediate(sameIpRow.id, { suppressAlerts: true });
@@ -141,19 +189,25 @@ async function syncMonitoringRecord(params: {
     const info = db
       .prepare(
         `INSERT INTO network_assets (
-           name, asset_type, ip_address, mac_address, location, alert_mode, alert_email,
+           name, asset_type, monitoring_mode, ip_address, mac_address, location, alert_mode, alert_email,
            check_interval_sec, cpu_threshold, temp_threshold, ping_threshold_ms,
            monitoring_enabled, status, last_ping_ms, cpu_usage, memory_usage,
-           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at, grupo_id
-         ) VALUES (?, ?, ?, ?, ?, 'tela', '', 5, 85, 75, 120, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?)`,
+           temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at,
+           grupo_id, snmp_enabled, snmp_version, snmp_community, snmp_port
+         ) VALUES (?, ?, ?, ?, ?, ?, 'tela', '', 5, 85, 75, 120, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?, ?, ?, ?, ?)`,
       )
       .run(
         params.nome,
         params.asset_type,
+        params.monitoring_mode,
         params.ip_address,
         params.mac_address,
         params.localizacao,
         params.grupo_id,
+        isSnmp ? 1 : 0,
+        params.snmp_version,
+        params.snmp_community,
+        params.snmp_port,
       );
 
     const newMonitoringId = Number(info.lastInsertRowid);
@@ -164,15 +218,22 @@ async function syncMonitoringRecord(params: {
   if (existingRow) {
     db.prepare(
       `UPDATE network_assets
-       SET name = ?, asset_type = ?, ip_address = ?, mac_address = ?, location = ?, grupo_id = ?, monitoring_enabled = 0
+       SET name = ?, asset_type = ?, monitoring_mode = ?, ip_address = ?, mac_address = ?,
+           location = ?, grupo_id = ?, monitoring_enabled = 0,
+           snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?
        WHERE id = ?`,
     ).run(
       params.nome,
       params.asset_type,
+      params.monitoring_mode,
       params.ip_address,
       params.mac_address,
       params.localizacao,
       params.grupo_id,
+      isSnmp ? 1 : 0,
+      params.snmp_version,
+      params.snmp_community,
+      params.snmp_port,
       existingRow.id,
     );
     return existingRow.id;
@@ -215,7 +276,18 @@ export async function createInventoryAsset(
   const modelo = (payload.modelo ?? '').trim();
   const localizacao = payload.localizacao.trim();
   const firmware = payload.firmware && payload.firmware.trim() ? payload.firmware.trim() : null;
-  const assetType: AssetType = payload.asset_type ?? 'servidor';
+  const monitoringMode = resolveMonitoringMode({
+    monitoring_mode: payload.monitoring_mode,
+    snmp_enabled: payload.snmp_enabled,
+    asset_type: payload.asset_type,
+  });
+  const assetType: AssetType = monitoringModeToAssetType(monitoringMode, payload.asset_type);
+  const snmpEnabled = monitoringMode === 'SNMP_PING';
+  const snmpVersion: SnmpVersion = payload.snmp_version === '1' ? '1' : '2c';
+  const snmpCommunity = String(payload.snmp_community ?? 'public').trim() || 'public';
+  const rawSnmpPort = Number(payload.snmp_port ?? 161);
+  const snmpPort =
+    Number.isInteger(rawSnmpPort) && rawSnmpPort >= 1 && rawSnmpPort <= 65535 ? rawSnmpPort : 161;
   const statusMonitoramento = Boolean(payload.status_monitoramento);
   const nowIso = new Date().toISOString();
 
@@ -226,16 +298,23 @@ export async function createInventoryAsset(
     mac_address: normalizedMac,
     localizacao,
     asset_type: assetType,
+    monitoring_mode: monitoringMode,
     grupo_id: parsedGroup.value,
     status_monitoramento: statusMonitoramento,
+    snmp_enabled: snmpEnabled,
+    snmp_version: snmpVersion,
+    snmp_community: snmpCommunity,
+    snmp_port: snmpPort,
   });
 
   const info = db
     .prepare(
       `INSERT INTO inventory_assets (
          nome, ip_address, mac_address, fabricante, modelo, localizacao, firmware,
-         asset_type, status_monitoramento, ultima_verificacao, network_asset_id, grupo_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         asset_type, monitoring_mode, status_monitoramento, ultima_verificacao,
+         network_asset_id, grupo_id, snmp_enabled, snmp_version, snmp_community, snmp_port,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       nome,
@@ -246,10 +325,15 @@ export async function createInventoryAsset(
       localizacao,
       firmware,
       assetType,
+      monitoringMode,
       statusMonitoramento ? 1 : 0,
       nowIso,
       networkAssetId,
       parsedGroup.value,
+      snmpEnabled ? 1 : 0,
+      snmpVersion,
+      snmpCommunity,
+      snmpPort,
       nowIso,
       nowIso,
     );
@@ -285,6 +369,29 @@ export async function updateInventoryAsset(
     nextGrupoId = parsedGroup.value;
   }
 
+  const monitoringMode = resolveMonitoringMode({
+    monitoring_mode: payload.monitoring_mode ?? existing.monitoring_mode,
+    snmp_enabled:
+      payload.monitoring_mode !== undefined
+        ? payload.monitoring_mode === 'SNMP_PING'
+        : payload.snmp_enabled !== undefined
+          ? payload.snmp_enabled
+          : existing.snmp_enabled,
+    asset_type: payload.asset_type ?? existing.asset_type,
+  });
+  const nextAssetType = monitoringModeToAssetType(
+    monitoringMode,
+    payload.asset_type ?? existing.asset_type,
+  );
+  const snmpEnabled = monitoringMode === 'SNMP_PING';
+  const snmpVersion: SnmpVersion =
+    (payload.snmp_version ?? existing.snmp_version) === '1' ? '1' : '2c';
+  const snmpCommunity =
+    String(payload.snmp_community ?? existing.snmp_community ?? 'public').trim() || 'public';
+  const rawSnmpPort = Number(payload.snmp_port ?? existing.snmp_port ?? 161);
+  const snmpPort =
+    Number.isInteger(rawSnmpPort) && rawSnmpPort >= 1 && rawSnmpPort <= 65535 ? rawSnmpPort : 161;
+
   const merged = {
     nome: payload.nome !== undefined ? String(payload.nome) : existing.nome,
     ip_address: payload.ip_address !== undefined ? String(payload.ip_address) : existing.ip_address,
@@ -300,7 +407,8 @@ export async function updateInventoryAsset(
           ? payload.firmware.trim()
           : null
         : existing.firmware,
-    asset_type: (payload.asset_type ?? existing.asset_type) as AssetType,
+    asset_type: nextAssetType,
+    monitoring_mode: monitoringMode,
     status_monitoramento:
       payload.status_monitoramento !== undefined
         ? Boolean(payload.status_monitoramento)
@@ -329,8 +437,13 @@ export async function updateInventoryAsset(
     mac_address: normalizedMac,
     localizacao: merged.localizacao.trim(),
     asset_type: merged.asset_type,
+    monitoring_mode: merged.monitoring_mode,
     grupo_id: nextGrupoId,
     status_monitoramento: merged.status_monitoramento,
+    snmp_enabled: snmpEnabled,
+    snmp_version: snmpVersion,
+    snmp_community: snmpCommunity,
+    snmp_port: snmpPort,
   });
 
   db.prepare(
@@ -343,9 +456,14 @@ export async function updateInventoryAsset(
          localizacao = ?,
          firmware = ?,
          asset_type = ?,
+         monitoring_mode = ?,
          status_monitoramento = ?,
          network_asset_id = ?,
          grupo_id = ?,
+         snmp_enabled = ?,
+         snmp_version = ?,
+         snmp_community = ?,
+         snmp_port = ?,
          updated_at = ?
      WHERE id = ?`,
   ).run(
@@ -357,9 +475,14 @@ export async function updateInventoryAsset(
     merged.localizacao.trim(),
     merged.firmware,
     merged.asset_type,
+    merged.monitoring_mode,
     merged.status_monitoramento ? 1 : 0,
     networkAssetId,
     nextGrupoId,
+    snmpEnabled ? 1 : 0,
+    snmpVersion,
+    snmpCommunity,
+    snmpPort,
     nowIso,
     id,
   );

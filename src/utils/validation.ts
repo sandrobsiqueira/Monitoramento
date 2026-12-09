@@ -2,11 +2,17 @@ import type {
   AlertMode,
   AssetStatus,
   AssetType,
+  MonitoringMode,
   UserRole,
 } from '../types/models';
 
 export const VALID_ROLES: readonly UserRole[] = ['admin', 'operador', 'monitoramento'];
 export const VALID_ASSET_TYPES: readonly AssetType[] = ['servidor', 'switch', 'periferico'];
+export const VALID_MONITORING_MODES: readonly MonitoringMode[] = [
+  'CLIENTE_PING',
+  'SNMP_PING',
+  'SOMENTE_PING',
+];
 export const VALID_ALERT_MODES: readonly AlertMode[] = ['tela', 'email', 'ambos'];
 
 export function roleLabel(role: UserRole): string {
@@ -29,6 +35,46 @@ export function assetTypeLabel(type: AssetType): string {
     case 'periferico':
       return 'Periférico (Somente Ping)';
   }
+}
+
+export function monitoringModeLabel(mode: MonitoringMode): string {
+  switch (mode) {
+    case 'CLIENTE_PING':
+      return 'Telemetria Cliente + Ping';
+    case 'SNMP_PING':
+      return 'Telemetria SNMP + Ping';
+    case 'SOMENTE_PING':
+      return 'Somente Ping';
+  }
+}
+
+export function resolveMonitoringMode(params: {
+  monitoring_mode?: string | null;
+  snmp_enabled?: boolean | number | null;
+  asset_type?: AssetType | string | null;
+}): MonitoringMode {
+  if (
+    params.monitoring_mode &&
+    VALID_MONITORING_MODES.includes(params.monitoring_mode as MonitoringMode)
+  ) {
+    return params.monitoring_mode as MonitoringMode;
+  }
+  if (Boolean(params.snmp_enabled)) {
+    return 'SNMP_PING';
+  }
+  if (params.asset_type === 'periferico') {
+    return 'SOMENTE_PING';
+  }
+  return 'CLIENTE_PING';
+}
+
+export function monitoringModeToAssetType(
+  mode: MonitoringMode,
+  fallback?: AssetType | string | null,
+): AssetType {
+  if (mode === 'SOMENTE_PING') return 'periferico';
+  if (fallback === 'servidor' || fallback === 'switch') return fallback;
+  return mode === 'SNMP_PING' ? 'switch' : 'servidor';
 }
 
 export function alertModeLabel(mode: AlertMode): string {

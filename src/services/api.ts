@@ -1,5 +1,6 @@
 import type {
   ArpScanResult,
+  AssetFailureLogListResponse,
   AssetGroup,
   AssetGroupPayload,
   AuditLogListResponse,
@@ -10,6 +11,7 @@ import type {
   InventoryAsset,
   InventoryAssetPayload,
   LocalSubnetOption,
+  MonitoringMode,
   MonitoringSnapshotResponse,
   NetworkAsset,
   SmtpSettingsPublic,
@@ -157,6 +159,7 @@ export const api = {
   createAsset(payload: {
     name: string;
     asset_type: string;
+    monitoring_mode?: MonitoringMode;
     ip_address: string;
     mac_address?: string | null;
     location: string;
@@ -183,6 +186,7 @@ export const api = {
     payload: Partial<{
       name: string;
       asset_type: string;
+      monitoring_mode: MonitoringMode;
       ip_address: string;
       mac_address: string | null;
       location: string;
@@ -267,6 +271,37 @@ export const api = {
     if (params?.eventType) qs.set('eventType', params.eventType);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<{ logs: IncidentLog[] }>(`/api/logs${suffix}`);
+  },
+
+  listFailureLogs(params?: {
+    ativoId?: string;
+    grupoId?: string;
+    tipoMonitoramento?: string;
+    tipoEvento?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<AssetFailureLogListResponse> {
+    const qs = new URLSearchParams();
+    if (params?.ativoId && params.ativoId !== 'todos') qs.set('ativo_id', params.ativoId);
+    if (params?.grupoId && params.grupoId !== 'todos') qs.set('grupo_id', params.grupoId);
+    if (params?.tipoMonitoramento && params.tipoMonitoramento !== 'todos') {
+      qs.set('tipo_monitoramento', params.tipoMonitoramento);
+    }
+    if (params?.tipoEvento && params.tipoEvento !== 'todos') {
+      qs.set('tipo_evento', params.tipoEvento);
+    }
+    if (params?.status && params.status !== 'todos') qs.set('status', params.status);
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<AssetFailureLogListResponse>(`/api/logs/falhas${suffix}`);
   },
 
   listEmails(): Promise<{

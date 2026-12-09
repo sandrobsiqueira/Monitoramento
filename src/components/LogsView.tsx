@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Code2,
   Database,
@@ -23,6 +24,7 @@ import type {
 } from '../types/models';
 import { api } from '../services/api';
 import { AuditLogsPanel } from './AuditLogsPanel';
+import { FailureLogsPanel } from './FailureLogsPanel';
 import {
   alertModeLabel,
   assetTypeLabel,
@@ -87,7 +89,7 @@ const SMTP_PRESETS: SmtpPreset[] = [
 ];
 
 export function LogsView({ userRole }: LogsViewProps) {
-  const [tab, setTab] = useState<'incidents' | 'emails' | 'audit'>('incidents');
+  const [tab, setTab] = useState<'failures' | 'incidents' | 'emails' | 'audit'>('failures');
   const [logs, setLogs] = useState<IncidentLog[]>([]);
   const [emails, setEmails] = useState<EmailOutboxItem[]>([]);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
@@ -339,6 +341,18 @@ export function LogsView({ userRole }: LogsViewProps) {
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
           <button
             type="button"
+            onClick={() => setTab('failures')}
+            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${tab === 'failures'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+              }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Histórico de Falhas e Interrupções</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTab('incidents')}
             className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${tab === 'incidents'
                 ? 'bg-white text-slate-900 shadow-xs'
@@ -409,6 +423,8 @@ export function LogsView({ userRole }: LogsViewProps) {
           {exportMessage}
         </p>
       )}
+
+      {tab === 'failures' && <FailureLogsPanel />}
 
       {tab === 'incidents' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
