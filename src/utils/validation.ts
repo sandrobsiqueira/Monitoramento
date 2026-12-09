@@ -3,6 +3,7 @@ import type {
   AssetStatus,
   AssetType,
   MonitoringMode,
+  ScanFavoriteRangePayload,
   UserRole,
 } from '../types/models';
 
@@ -313,6 +314,143 @@ export function normalizeMacAddress(value: string): string | null {
   const hexOnly = trimmed.replace(/[:\-.\s]/g, '').toUpperCase();
   if (!/^[0-9A-F]{12}$/.test(hexOnly)) return null;
   return hexOnly.match(/.{2}/g)!.join(':');
+}
+
+export const MAX_ARP_RANGE_HOSTS = 65536;
+
+export function isValidIpv4(value: string): boolean {
+  const trimmed = value.trim();
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(trimmed);
+  if (!match) return false;
+  return match.slice(1).every((octet) => {
+    const n = Number(octet);
+    return Number.isInteger(n) && n >= 0 && n <= 255;
+  });
+}
+
+export function ipv4ToInt(ip: string): number {
+  const parts = ip.trim().split('.').map(Number);
+  return (((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3]) >>> 0;
+}
+
+export function intToIpv4(num: number): string {
+  return [
+    (num >>> 24) & 255,
+    (num >>> 16) & 255,
+    (num >>> 8) & 255,
+    num & 255,
+  ].join('.');
+}
+
+export function parseIpRangeNotation(
+  input: string,
+): { ip_inicial: string; ip_final: string } | null {
+  const trimmed = input.trim();
+  if (!trimmed || !trimmed.includes('-')) return null;
+
+  // Formato completo: 192.168.1.10-192.168.1.50 ou 192.168.1.10 - 192.168.1.50
+  const fullMatch = /^(\d{1,3}(?:\.\d{1,3}){3})\s*-\s*(\d{1,3}(?:\.\d{1,3}){3})$/.exec(trimmed);
+  if (fullMatch) {
+    if (!isValidIpv4(fullMatch[1]) || !isValidIpv4(fullMatch[2])) return null;
+    return { ip_inicial: fullMatch[1], ip_final: fullMatch[2] };
+  }
+
+  // Formato abreviado: 192.168.1.10-50
+  const shortMatch = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})\s*-\s*(\d{1,3})$/.exec(trimmed);
+  if (shortMatch) {
+    const startIp = `${shortMatch[1]}.${shortMatch[2]}`;
+    const endIp = `${shortMatch[1]}.${shortMatch[3]}`;
+    if (!isValidIpv4(startIp) || !isValidIpv4(endIp)) return null;
+    return { ip_inicial: startIp, ip_final: endIp };
+  }
+
+  return null;
+}
+
+export interface IpRangeValidationResult {
+  valid: boolean;
+  count: number;
+  startInt: number;
+  endInt: number;
+  error?: string;
+}
+
+export function validateIpRange(
+  ipInicial: string,
+  ipFinal: string,
+  maxHosts = MAX_ARP_RANGE_HOSTS,
+): IpRangeValidationResult {
+  const startTrim = (ipInicial ?? '').trim();
+  const endTrim = (ipFinal ?? '').trim();
+
+  if (!startTrim || !isValidIpv4(startTrim)) {
+    return {
+      valid: false,
+      count: 0,
+      startInt: 0,
+      endInt: 0,
+      error: 'IP inicial inválido. Informe um endereço IPv4 válido (ex.: 192.168.1.10).',
+    };
+  }
+  if (!endTrim || !isValidIpv4(endTrim)) {
+    return {
+      valid: false,
+      count: 0,
+      startInt: 0,
+      endInt: 0,
+      error: 'IP final inválido. Informe um endereço IPv4 válido (ex.: 192.168.1.50).',
+    };
+  }
+
+  const startInt = ipv4ToInt(startTrim);
+  const endInt = ipv4ToInt(endTrim);
+
+  if (startInt > endInt) {
+    return {
+      valid: false,
+      count: 0,
+      startInt,
+      endInt,
+      error: 'O IP inicial deve ser menor ou igual ao IP final.',
+    };
+  }
+
+  const count = endInt - startInt + 1;
+  if (count > maxHosts) {
+    return {
+      valid: false,
+      count,
+      startInt,
+      endInt,
+      error: `A faixa informada contém ${count.toLocaleString('pt-BR')} endereços IP e excede o limite seguro de ${maxHosts.toLocaleString('pt-BR')} hosts por varredura.`,
+    };
+  }
+
+  return { valid: true, count, startInt, endInt };
+}
+
+export function validateScanFavoriteInput(payload: ScanFavoriteRangePayload): string | null {
+  const nome = (payload.nome ?? '').trim();
+  if (nome.length < 2 || nome.length > 80) {
+    return 'Informe um nome para a faixa favorita (entre 2 e 80 caracteres).';
+  }
+  if (payload.tipo !== 'CIDR' && payload.tipo !== 'FAIXA') {
+    return 'Tipo de faixa inválido. Escolha CIDR ou FAIXA.';
+  }
+  if (payload.tipo === 'CIDR') {
+    if (!payload.cidr || !isValidCidrSubnet(payload.cidr)) {
+      return 'Sub-rede CIDR inválida. Use uma faixa entre /8 e /30 (ex.: 10.81.18.0/24).';
+    }
+  } else {
+    const check = validateIpRange(payload.ip_inicial ?? '', payload.ip_final ?? '');
+    if (!check.valid) {
+      return check.error ?? 'Faixa de IPs inválida.';
+    }
+  }
+  if (payload.descricao && payload.descricao.trim().length > 200) {
+    return 'A descrição da faixa favorita deve ter no máximo 200 caracteres.';
+  }
+  return null;
 }
 
 export function isValidCidrSubnet(value: string): boolean {

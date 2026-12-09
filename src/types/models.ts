@@ -392,8 +392,47 @@ export interface LocalSubnetOption {
   cidr: string;
 }
 
+export type ArpScanMode = 'cidr' | 'faixa';
+
+export type ScanFavoriteType = 'CIDR' | 'FAIXA';
+
+export interface ScanFavoriteRange {
+  id: number;
+  nome: string;
+  tipo: ScanFavoriteType;
+  cidr: string | null;
+  ip_inicial: string | null;
+  ip_final: string | null;
+  descricao: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScanFavoriteRangePayload {
+  nome: string;
+  tipo: ScanFavoriteType;
+  cidr?: string | null;
+  ip_inicial?: string | null;
+  ip_final?: string | null;
+  descricao?: string;
+}
+
+export interface ArpScanRequest {
+  modo?: ArpScanMode;
+  subnet?: string;
+  cidr?: string;
+  subrede?: string;
+  ip_inicial?: string;
+  ip_final?: string;
+  faixa?: string;
+}
+
 export interface ArpScanResult {
   subnet: string;
+  modo?: ArpScanMode;
+  ip_inicial?: string | null;
+  ip_final?: string | null;
+  total_targets?: number;
   scanned_at: string;
   duration_ms: number;
   interrupted?: boolean;

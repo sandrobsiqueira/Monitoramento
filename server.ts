@@ -45,6 +45,12 @@ import {
   runArpDiscoveryScan,
   stopActiveArpScan,
 } from './src/server/arpDiscovery';
+import {
+  createScanFavorite,
+  deleteScanFavorite,
+  listScanFavorites,
+  updateScanFavorite,
+} from './src/server/scanFavoriteService';
 import { collectSnmpTelemetry } from './src/server/snmpClient';
 import {
   getPublicSmtpSettings,
@@ -1674,16 +1680,112 @@ app.post(
   requireRoles('admin', 'operador'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const subnet = typeof req.body?.subnet === 'string' ? req.body.subnet : undefined;
-      const result = await runArpDiscoveryScan(subnet);
+      const body = req.body ?? {};
+      const result = await runArpDiscoveryScan({
+        modo: body.modo === 'faixa' ? 'faixa' : body.modo === 'cidr' ? 'cidr' : undefined,
+        subnet: typeof body.subnet === 'string' ? body.subnet : undefined,
+        cidr: typeof body.cidr === 'string' ? body.cidr : undefined,
+        subrede: typeof body.subrede === 'string' ? body.subrede : undefined,
+        ip_inicial: typeof body.ip_inicial === 'string' ? body.ip_inicial : undefined,
+        ip_final: typeof body.ip_final === 'string' ? body.ip_final : undefined,
+        faixa: typeof body.faixa === 'string' ? body.faixa : undefined,
+      });
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'Falha ao executar varredura ARP na sub-rede.',
+        error: err instanceof Error ? err.message : 'Falha ao executar varredura ARP na rede.',
       });
     }
   },
 );
+
+// ---------- FAIXAS / SUB-REDES FAVORITAS DE VARREDURA ARP ----------
+
+const handleListScanFavorites = (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ favorites: listScanFavorites() });
+};
+
+const handleCreateScanFavorite = (req: AuthenticatedRequest, res: Response) => {
+  const body = req.body ?? {};
+  const result = createScanFavorite(
+    {
+      nome: String(body.nome ?? ''),
+      tipo: body.tipo,
+      cidr: body.cidr !== undefined && body.cidr !== null ? String(body.cidr) : null,
+      ip_inicial:
+        body.ip_inicial !== undefined && body.ip_inicial !== null ? String(body.ip_inicial) : null,
+      ip_final:
+        body.ip_final !== undefined && body.ip_final !== null ? String(body.ip_final) : null,
+      descricao: body.descricao !== undefined ? String(body.descricao) : '',
+    },
+    extractAuditContext(req),
+  );
+  if (result.error) {
+    res.status(result.status ?? 400).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ favorite: result.favorite });
+};
+
+const handleUpdateScanFavorite = (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID de faixa favorita inválido.' });
+    return;
+  }
+  const body = req.body ?? {};
+  const result = updateScanFavorite(
+    id,
+    {
+      nome: body.nome !== undefined ? String(body.nome) : undefined,
+      tipo: body.tipo,
+      cidr: body.cidr !== undefined ? (body.cidr === null ? null : String(body.cidr)) : undefined,
+      ip_inicial:
+        body.ip_inicial !== undefined
+          ? body.ip_inicial === null
+            ? null
+            : String(body.ip_inicial)
+          : undefined,
+      ip_final:
+        body.ip_final !== undefined
+          ? body.ip_final === null
+            ? null
+            : String(body.ip_final)
+          : undefined,
+      descricao: body.descricao !== undefined ? String(body.descricao) : undefined,
+    },
+    extractAuditContext(req),
+  );
+  if (result.error) {
+    res.status(result.status ?? 400).json({ error: result.error });
+    return;
+  }
+  res.json({ favorite: result.favorite });
+};
+
+const handleDeleteScanFavorite = (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID de faixa favorita inválido.' });
+    return;
+  }
+  const result = deleteScanFavorite(id, extractAuditContext(req));
+  if (!result.deleted) {
+    res.status(result.status ?? 404).json({ error: result.error ?? 'Faixa favorita não encontrada.' });
+    return;
+  }
+  res.json({ deleted: true });
+};
+
+app.get('/api/arp-scan/favoritos', requireAuth, handleListScanFavorites);
+app.post('/api/arp-scan/favoritos', requireAuth, requireRoles('admin', 'operador'), handleCreateScanFavorite);
+app.put('/api/arp-scan/favoritos/:id', requireAuth, requireRoles('admin', 'operador'), handleUpdateScanFavorite);
+app.delete('/api/arp-scan/favoritos/:id', requireAuth, requireRoles('admin', 'operador'), handleDeleteScanFavorite);
+
+app.get('/api/discovery/favorites', requireAuth, handleListScanFavorites);
+app.post('/api/discovery/favorites', requireAuth, requireRoles('admin', 'operador'), handleCreateScanFavorite);
+app.put('/api/discovery/favorites/:id', requireAuth, requireRoles('admin', 'operador'), handleUpdateScanFavorite);
+app.delete('/api/discovery/favorites/:id', requireAuth, requireRoles('admin', 'operador'), handleDeleteScanFavorite);
 
 const handleStopDiscovery = (_req: AuthenticatedRequest, res: Response) => {
   const status = stopActiveArpScan();

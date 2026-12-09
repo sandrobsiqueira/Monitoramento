@@ -2,6 +2,17 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.7] - 2026-12-09
+
+### Adicionado
+- **Varredura ARP por Faixa Específica de IPs (Início - Fim):**
+  - Nova opção **"Faixa específica de IPs (Início - Fim)"** no seletor de interfaces da tela **Descoberta ARP & Inventário**, com campos lado a lado de **IP Inicial** e **IP Final** e contador dinâmico de hosts que serão verificados.
+  - Endpoint `POST /api/discovery/scan` atualizado para suportar `modo: "cidr" | "faixa"`, `ip_inicial`, `ip_final` e notações abreviadas (`192.168.1.10-192.168.1.50` / `192.168.1.10-50`), com validação IPv4, `ip_inicial <= ip_final`, limite seguro de `65.536` hosts e suporte integral ao botão **Parar Busca**.
+- **Faixas/Sub-redes Favoritas com Seleção em 1 Clique e Auditoria:**
+  - Nova tabela `faixas_varredura_favoritas` no banco SQLite e endpoints REST completos (`GET`, `POST`, `PUT`, `DELETE` em `/api/arp-scan/favoritos` e `/api/discovery/favorites`).
+  - Barra de **Faixas Favoritas** na tela de Descoberta ARP para selecionar sub-redes CIDR ou faixas de IP com 1 clique, botão **"Salvar Favorito"** pré-preenchido e modal **"Gerenciar Favoritos"** com edição e exclusão confirmada.
+  - Registro automático em `auditoria_logs` (`entidade: "FaixaFavorita"`, ações `CREATE`, `UPDATE`, `DELETE`) com filtro dedicado no painel de **Auditoria**.
+
 ## [1.1.6] - 2026-12-09
 
 ### Adicionado

@@ -6,11 +6,22 @@ import net from 'net';
 import os from 'os';
 import { performance } from 'perf_hooks';
 import type {
+  ArpScanMode,
+  ArpScanRequest,
   ArpScanResult,
   DiscoveredDevice,
   LocalSubnetOption,
 } from '../types/models';
-import { isValidCidrSubnet, normalizeMacAddress } from '../utils/validation';
+import {
+  intToIpv4,
+  ipv4ToInt,
+  isValidCidrSubnet,
+  isValidIpv4,
+  MAX_ARP_RANGE_HOSTS,
+  normalizeMacAddress,
+  parseIpRangeNotation,
+  validateIpRange,
+} from '../utils/validation';
 import { recordAuditLog } from './auditService';
 import { db, mapInventoryRow, type RawInventoryRow } from './db';
 import { resolveVendorFromMac, suggestAssetType } from './ouiLookup';
@@ -166,6 +177,26 @@ export function isIpInCidr(ip: string, cidr: string): boolean {
   const prefix = Number(prefixStr);
   const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
   return ((ipToInt(ip) & mask) >>> 0) === ((ipToInt(netIp) & mask) >>> 0);
+}
+
+export function isIpInRange(ip: string, startInt: number, endInt: number): boolean {
+  if (!isValidIpv4(ip)) return false;
+  const val = ipv4ToInt(ip);
+  return val >= startInt && val <= endInt;
+}
+
+export function expandIpRangeHosts(
+  ipInicial: string,
+  ipFinal: string,
+  maxHosts = MAX_ARP_RANGE_HOSTS,
+): string[] {
+  const validation = validateIpRange(ipInicial, ipFinal, maxHosts);
+  if (!validation.valid) return [];
+  const hosts: string[] = [];
+  for (let addr = validation.startInt; addr <= validation.endInt; addr += 1) {
+    hosts.push(intToIpv4(addr >>> 0));
+  }
+  return hosts;
 }
 
 export function detectLocalSubnets(): {
@@ -652,17 +683,93 @@ export function clearLastArpScanResult(): void {
   lastScanResult = null;
 }
 
-export async function runArpDiscoveryScan(subnetInput?: string): Promise<ArpScanResult> {
+export async function runArpDiscoveryScan(
+  input?: string | ArpScanRequest,
+): Promise<ArpScanResult> {
   const startedAt = performance.now();
   const { defaultSubnet } = detectLocalSubnets();
-  const subnet = subnetInput?.trim() || defaultSubnet;
-  const bounds = getCidrBounds(subnet);
 
-  if (!bounds) {
-    throw new Error(
-      'Sub-rede CIDR inválida. Use um formato entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
-    );
+  let modo: ArpScanMode = 'cidr';
+  let subnet = '';
+  let ipInicial: string | null = null;
+  let ipFinal: string | null = null;
+
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    const parsedRange = parseIpRangeNotation(trimmed);
+    if (parsedRange) {
+      modo = 'faixa';
+      ipInicial = parsedRange.ip_inicial;
+      ipFinal = parsedRange.ip_final;
+    } else {
+      modo = 'cidr';
+      subnet = trimmed || defaultSubnet;
+    }
+  } else if (input && typeof input === 'object') {
+    const rawRangeStr =
+      typeof input.faixa === 'string' && input.faixa.trim()
+        ? input.faixa.trim()
+        : typeof input.subnet === 'string' && input.subnet.includes('-')
+          ? input.subnet.trim()
+          : typeof input.cidr === 'string' && input.cidr.includes('-')
+            ? input.cidr.trim()
+            : '';
+
+    const hasExplicitRange =
+      input.modo === 'faixa' ||
+      Boolean(input.ip_inicial?.trim()) ||
+      Boolean(input.ip_final?.trim()) ||
+      Boolean(rawRangeStr);
+
+    if (hasExplicitRange) {
+      modo = 'faixa';
+      if (input.ip_inicial?.trim() || input.ip_final?.trim()) {
+        ipInicial = (input.ip_inicial ?? '').trim();
+        ipFinal = (input.ip_final ?? '').trim();
+      } else {
+        const parsed = parseIpRangeNotation(rawRangeStr);
+        if (!parsed) {
+          throw new Error(
+            'Faixa de IPs inválida. Informe IP inicial e IP final válidos (ex.: 192.168.1.10 até 192.168.1.50).',
+          );
+        }
+        ipInicial = parsed.ip_inicial;
+        ipFinal = parsed.ip_final;
+      }
+    } else {
+      modo = 'cidr';
+      subnet = (input.subnet ?? input.cidr ?? input.subrede ?? '').trim() || defaultSubnet;
+    }
+  } else {
+    modo = 'cidr';
+    subnet = defaultSubnet;
   }
+
+  let cidrBounds: CidrBounds | null = null;
+  let rangeBounds: { startInt: number; endInt: number; count: number } | null = null;
+
+  if (modo === 'faixa') {
+    const check = validateIpRange(ipInicial ?? '', ipFinal ?? '', MAX_ARP_RANGE_HOSTS);
+    if (!check.valid) {
+      throw new Error(check.error ?? 'Faixa de IPs inválida.');
+    }
+    rangeBounds = { startInt: check.startInt, endInt: check.endInt, count: check.count };
+    subnet = `Faixa ${ipInicial} - ${ipFinal}`;
+  } else {
+    cidrBounds = getCidrBounds(subnet);
+    if (!cidrBounds) {
+      throw new Error(
+        'Sub-rede CIDR inválida. Use um formato entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
+      );
+    }
+  }
+
+  const matchesTarget = (ip: string): boolean => {
+    if (modo === 'faixa' && rangeBounds) {
+      return isIpInRange(ip, rangeBounds.startInt, rangeBounds.endInt);
+    }
+    return isIpInCidr(ip, subnet);
+  };
 
   // Se houver uma varredura anterior ativa, encerra-a de forma limpa antes de iniciar uma nova
   if (activeScanController) {
@@ -675,50 +782,72 @@ export async function runArpDiscoveryScan(subnetInput?: string): Promise<ArpScan
   const { signal } = controller;
 
   try {
-    // Coleta IPs locais e já conhecidos (ARP atual + inventário + monitoramento) dentro da faixa CIDR
     const interfaces = os.networkInterfaces();
-    const localIpsInCidr: string[] = [];
-    for (const entries of Object.values(interfaces)) {
-      if (!entries) continue;
-      for (const info of entries) {
-        if (info.family === 'IPv4' && !info.internal && isIpInCidr(info.address, subnet)) {
-          localIpsInCidr.push(info.address);
+    let sweepHosts: string[] = [];
+    let largeSubnetNote: string | undefined;
+    let totalTargets = 0;
+
+    if (modo === 'faixa' && rangeBounds && ipInicial && ipFinal) {
+      sweepHosts = expandIpRangeHosts(ipInicial, ipFinal, MAX_ARP_RANGE_HOSTS);
+      totalTargets = sweepHosts.length;
+      if (totalTargets > 1024) {
+        largeSubnetNote = `Faixa ampla com ${totalTargets.toLocaleString('pt-BR')} endereços IP (${ipInicial} até ${ipFinal}). Você pode clicar em "Parar Busca" a qualquer momento para exibir os dispositivos já encontrados.`;
+      }
+    } else if (cidrBounds) {
+      // Coleta IPs locais e já conhecidos (ARP atual + inventário + monitoramento) dentro da faixa CIDR
+      const localIpsInCidr: string[] = [];
+      for (const entries of Object.values(interfaces)) {
+        if (!entries) continue;
+        for (const info of entries) {
+          if (info.family === 'IPv4' && !info.internal && isIpInCidr(info.address, subnet)) {
+            localIpsInCidr.push(info.address);
+          }
         }
+      }
+
+      const knownIpsSet = new Set<string>();
+      if (cidrBounds.totalHosts > 1024 && !signal.aborted) {
+        const initialArp = await readOsArpTable();
+        for (const entry of initialArp) {
+          if (isIpInCidr(entry.ip_address, subnet)) knownIpsSet.add(entry.ip_address);
+        }
+        try {
+          const invIps = db
+            .prepare('SELECT ip_address FROM inventory_assets')
+            .all() as Array<{ ip_address: string }>;
+          for (const row of invIps) {
+            if (isIpInCidr(row.ip_address, subnet)) knownIpsSet.add(row.ip_address);
+          }
+          const monIps = db
+            .prepare('SELECT ip_address FROM network_assets')
+            .all() as Array<{ ip_address: string }>;
+          for (const row of monIps) {
+            if (isIpInCidr(row.ip_address, subnet)) knownIpsSet.add(row.ip_address);
+          }
+        } catch {
+          // ignora se as tabelas ainda não tiverem registros
+        }
+      }
+
+      const sweepPlan = buildSweepTargetsForCidr(
+        subnet,
+        Array.from(knownIpsSet),
+        localIpsInCidr,
+        1024,
+      );
+      sweepHosts = sweepPlan.hosts;
+      totalTargets = sweepHosts.length;
+      if (sweepPlan.isLargeSubnet) {
+        largeSubnetNote = `Sub-rede ampla (/${cidrBounds.prefix}): varredura ativa direcionada em ${sweepPlan.targetedBlocks.join(', ')} (${sweepPlan.hosts.length} IPs) combinada com toda a tabela ARP do sistema dentro de ${subnet}.`;
       }
     }
 
-    const knownIpsSet = new Set<string>();
-    if (bounds.totalHosts > 1024 && !signal.aborted) {
-      const initialArp = await readOsArpTable();
-      for (const entry of initialArp) {
-        if (isIpInCidr(entry.ip_address, subnet)) knownIpsSet.add(entry.ip_address);
-      }
-      try {
-        const invIps = db.prepare('SELECT ip_address FROM inventory_assets').all() as Array<{ ip_address: string }>;
-        for (const row of invIps) {
-          if (isIpInCidr(row.ip_address, subnet)) knownIpsSet.add(row.ip_address);
-        }
-        const monIps = db.prepare('SELECT ip_address FROM network_assets').all() as Array<{ ip_address: string }>;
-        for (const row of monIps) {
-          if (isIpInCidr(row.ip_address, subnet)) knownIpsSet.add(row.ip_address);
-        }
-      } catch {
-        // ignora se as tabelas ainda não tiverem registros
-      }
-    }
-
-    const sweepPlan = buildSweepTargetsForCidr(
-      subnet,
-      Array.from(knownIpsSet),
-      localIpsInCidr,
-      1024,
-    );
-    const sweepConcurrency = sweepPlan.hosts.length > 300 ? 64 : 42;
-    const pingTimeoutMs = sweepPlan.hosts.length > 300 ? 200 : 300;
+    const sweepConcurrency = sweepHosts.length > 300 ? 64 : 42;
+    const pingTimeoutMs = sweepHosts.length > 300 ? 200 : 300;
 
     // 1. Varredura rápida paralela para popular a tabela ARP do sistema operacional (interrompível)
     await runWithConcurrency(
-      sweepPlan.hosts,
+      sweepHosts,
       sweepConcurrency,
       (ip) => quickPingForArpPopulation(ip, pingTimeoutMs, signal),
       signal,
@@ -729,17 +858,19 @@ export async function runArpDiscoveryScan(subnetInput?: string): Promise<ArpScan
     const byMac = new Map<string, RawArpEntry>();
 
     for (const entry of arpEntries) {
-      if (!isIpInCidr(entry.ip_address, subnet)) continue;
-      const entryInt = ipToInt(entry.ip_address);
-      if (entryInt === bounds.network || entryInt === bounds.broadcast) continue;
+      if (!matchesTarget(entry.ip_address)) continue;
+      if (modo === 'cidr' && cidrBounds) {
+        const entryInt = ipToInt(entry.ip_address);
+        if (entryInt === cidrBounds.network || entryInt === cidrBounds.broadcast) continue;
+      }
       byMac.set(entry.mac_address, entry);
     }
 
-    // 3. Inclui a própria interface local se pertencer à sub-rede varrida
+    // 3. Inclui a própria interface local se pertencer à sub-rede ou faixa varrida
     for (const entries of Object.values(interfaces)) {
       if (!entries) continue;
       for (const info of entries) {
-        if (info.family === 'IPv4' && !info.internal && isIpInCidr(info.address, subnet)) {
+        if (info.family === 'IPv4' && !info.internal && matchesTarget(info.address)) {
           const mac = normalizeMacAddress(info.mac);
           if (mac && isUsableUnicastMac(mac)) {
             byMac.set(mac, {
@@ -905,16 +1036,16 @@ export async function runArpDiscoveryScan(subnetInput?: string): Promise<ArpScan
     });
 
     const interrupted = signal.aborted;
-    const baseNote = sweepPlan.isLargeSubnet
-      ? `Sub-rede ampla (/${bounds.prefix}): varredura ativa direcionada em ${sweepPlan.targetedBlocks.join(', ')} (${sweepPlan.hosts.length} IPs) combinada com toda a tabela ARP do sistema dentro de ${subnet}.`
-      : undefined;
-
     const scanNote = interrupted
       ? `Varredura interrompida pelo usuário. Exibindo ${enriched.length} dispositivo(s) encontrados até o momento da pausa.`
-      : baseNote;
+      : largeSubnetNote;
 
     const result: ArpScanResult = {
       subnet,
+      modo,
+      ip_inicial: ipInicial,
+      ip_final: ipFinal,
+      total_targets: totalTargets,
       scanned_at: nowIso,
       duration_ms: Math.round(performance.now() - startedAt),
       interrupted,

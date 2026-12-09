@@ -4,9 +4,11 @@ import {
   buildSweepTargetsForCidr,
   clearLastArpScanResult,
   expandCidrHosts,
+  expandIpRangeHosts,
   extractModelAndFirmware,
   getLastArpScanResult,
   isIpInCidr,
+  isIpInRange,
   parseArpTableOutput,
   parseSnmpSysDescrFromPacket,
   stopActiveArpScan,
@@ -18,9 +20,14 @@ import {
   suggestAssetType,
 } from './ouiLookup';
 import {
+  ipv4ToInt,
   isValidCidrSubnet,
+  isValidIpv4,
   normalizeMacAddress,
+  parseIpRangeNotation,
   validateInventoryInput,
+  validateIpRange,
+  validateScanFavoriteInput,
 } from '../utils/validation';
 
 test('normalizeMacAddress normalizes hyphen, colon and lowercase MAC addresses', () => {
@@ -168,4 +175,88 @@ test('buildPaginationRange generates numbered pages with ellipsis for large data
   assert.deepEqual(buildPaginationRange(1, 12), [1, 2, 3, 4, 'ellipsis', 12]);
   assert.deepEqual(buildPaginationRange(6, 12), [1, 'ellipsis', 5, 6, 7, 'ellipsis', 12]);
   assert.deepEqual(buildPaginationRange(12, 12), [1, 'ellipsis', 9, 10, 11, 12]);
+});
+
+test('validateIpRange, parseIpRangeNotation, expandIpRangeHosts and isIpInRange handle IP ranges safely', () => {
+  assert.equal(isValidIpv4('192.168.1.10'), true);
+  assert.equal(isValidIpv4('192.168.1.256'), false);
+  assert.equal(isValidIpv4('not-an-ip'), false);
+
+  assert.deepEqual(parseIpRangeNotation('192.168.1.10-192.168.1.50'), {
+    ip_inicial: '192.168.1.10',
+    ip_final: '192.168.1.50',
+  });
+  assert.deepEqual(parseIpRangeNotation('192.168.1.10 - 192.168.1.50'), {
+    ip_inicial: '192.168.1.10',
+    ip_final: '192.168.1.50',
+  });
+  assert.deepEqual(parseIpRangeNotation('192.168.1.10-50'), {
+    ip_inicial: '192.168.1.10',
+    ip_final: '192.168.1.50',
+  });
+  assert.equal(parseIpRangeNotation('192.168.1.0/24'), null);
+
+  const okRange = validateIpRange('192.168.1.10', '192.168.1.50');
+  assert.equal(okRange.valid, true);
+  assert.equal(okRange.count, 41);
+
+  const singleRange = validateIpRange('10.81.18.124', '10.81.18.124');
+  assert.equal(singleRange.valid, true);
+  assert.equal(singleRange.count, 1);
+
+  const inverted = validateIpRange('192.168.1.50', '192.168.1.10');
+  assert.equal(inverted.valid, false);
+  assert.ok(inverted.error && inverted.error.includes('menor ou igual'));
+
+  const tooBig = validateIpRange('10.0.0.0', '10.2.0.0'); // 131.073 > 65.536
+  assert.equal(tooBig.valid, false);
+  assert.ok(tooBig.error && tooBig.error.includes('65.536'));
+
+  const expanded = expandIpRangeHosts('192.168.1.10', '192.168.1.12');
+  assert.deepEqual(expanded, ['192.168.1.10', '192.168.1.11', '192.168.1.12']);
+
+  assert.equal(
+    isIpInRange('192.168.1.11', ipv4ToInt('192.168.1.10'), ipv4ToInt('192.168.1.12')),
+    true,
+  );
+  assert.equal(
+    isIpInRange('192.168.1.13', ipv4ToInt('192.168.1.10'), ipv4ToInt('192.168.1.12')),
+    false,
+  );
+});
+
+test('validateScanFavoriteInput validates CIDR and IP range favorites properly', () => {
+  assert.equal(
+    validateScanFavoriteInput({
+      nome: 'VLAN Switches',
+      tipo: 'CIDR',
+      cidr: '10.81.18.0/24',
+      descricao: 'Switches de acesso',
+    }),
+    null,
+  );
+  assert.equal(
+    validateScanFavoriteInput({
+      nome: 'VLAN Câmeras',
+      tipo: 'FAIXA',
+      ip_inicial: '192.168.1.10',
+      ip_final: '192.168.1.50',
+    }),
+    null,
+  );
+  assert.ok(
+    validateScanFavoriteInput({
+      nome: 'A',
+      tipo: 'CIDR',
+      cidr: '10.81.18.0/24',
+    }),
+  );
+  assert.ok(
+    validateScanFavoriteInput({
+      nome: 'Faixa Inválida',
+      tipo: 'FAIXA',
+      ip_inicial: '192.168.1.50',
+      ip_final: '192.168.1.10',
+    }),
+  );
 });

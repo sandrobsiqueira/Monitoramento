@@ -14,6 +14,8 @@ import type {
   InventoryAsset,
   MonitoringMode,
   NetworkAsset,
+  ScanFavoriteRange,
+  ScanFavoriteType,
   UserRecord,
   UserRole,
 } from '../types/models';
@@ -179,6 +181,18 @@ export function initDatabase(): void {
       fim_falha TEXT,
       duracao_segundos INTEGER,
       FOREIGN KEY (ativo_id) REFERENCES network_assets(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS faixas_varredura_favoritas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      tipo TEXT NOT NULL CHECK(tipo IN ('CIDR', 'FAIXA')),
+      cidr TEXT,
+      ip_inicial TEXT,
+      ip_final TEXT,
+      descricao TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_mac ON inventory_assets(mac_address);
@@ -1009,6 +1023,32 @@ export function listAssetFailureLogs(params?: {
   }));
 
   return { logs, total, page, pageSize, totalPages };
+}
+
+export interface RawScanFavoriteRow {
+  id: number;
+  nome: string;
+  tipo: ScanFavoriteType;
+  cidr: string | null;
+  ip_inicial: string | null;
+  ip_final: string | null;
+  descricao: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function mapScanFavoriteRow(row: RawScanFavoriteRow): ScanFavoriteRange {
+  return {
+    id: row.id,
+    nome: row.nome,
+    tipo: row.tipo,
+    cidr: row.cidr ?? null,
+    ip_inicial: row.ip_inicial ?? null,
+    ip_final: row.ip_final ?? null,
+    descricao: row.descricao ?? '',
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
 }
 
 export function listAllEmailOutbox(includeRecovery: boolean): EmailOutboxItem[] {

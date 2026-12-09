@@ -15,12 +15,15 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Settings2,
   Square,
+  Star,
   Trash2,
   Wifi,
   X,
 } from 'lucide-react';
 import type {
+  ArpScanMode,
   ArpScanResult,
   AssetGroup,
   AssetType,
@@ -29,6 +32,9 @@ import type {
   InventoryAssetPayload,
   LocalSubnetOption,
   MonitoringMode,
+  ScanFavoriteRange,
+  ScanFavoriteRangePayload,
+  ScanFavoriteType,
   SnmpTestResponse,
   SnmpVersion,
   UserRole,
@@ -45,10 +51,14 @@ import {
   assetTypeLabel,
   canManageAssets,
   isValidCidrSubnet,
+  isValidIpv4,
   monitoringModeToAssetType,
+  parseIpRangeNotation,
   resolveMonitoringMode,
   statusLabel,
   validateInventoryInput,
+  validateIpRange,
+  validateScanFavoriteInput,
 } from '../utils/validation';
 
 interface DiscoveryInventoryViewProps {
@@ -98,6 +108,15 @@ export function DiscoveryInventoryView({
 }: DiscoveryInventoryViewProps) {
   const [tab, setTab] = useState<'scan' | 'inventory'>('scan');
   const [subnets, setSubnets] = useState<LocalSubnetOption[]>([]);
+  const [scanMode, setScanMode] = useState<ArpScanMode>(() => {
+    try {
+      const savedMode = window.localStorage.getItem('netpulse_arp_mode');
+      if (savedMode === 'faixa' || savedMode === 'cidr') return savedMode;
+    } catch {
+      // ignora
+    }
+    return 'cidr';
+  });
   const [subnetInput, setSubnetInput] = useState(() => {
     try {
       const saved = window.localStorage.getItem('netpulse_arp_subnet');
@@ -107,8 +126,51 @@ export function DiscoveryInventoryView({
     }
     return '';
   });
+  const [ipStartInput, setIpStartInput] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('netpulse_arp_range_start');
+      if (saved && isValidIpv4(saved)) return saved;
+    } catch {
+      // ignora
+    }
+    return '';
+  });
+  const [ipEndInput, setIpEndInput] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('netpulse_arp_range_end');
+      if (saved && isValidIpv4(saved)) return saved;
+    } catch {
+      // ignora
+    }
+    return '';
+  });
+  const [favorites, setFavorites] = useState<ScanFavoriteRange[]>([]);
+  const [selectedFavoriteId, setSelectedFavoriteId] = useState<number | null>(null);
+  const [favoriteModalOpen, setFavoriteModalOpen] = useState(false);
+  const [manageFavoritesOpen, setManageFavoritesOpen] = useState(false);
+  const [editingFavorite, setEditingFavorite] = useState<ScanFavoriteRange | null>(null);
+  const [favoriteForm, setFavoriteForm] = useState<{
+    nome: string;
+    tipo: ScanFavoriteType;
+    cidr: string;
+    ip_inicial: string;
+    ip_final: string;
+    descricao: string;
+  }>({
+    nome: '',
+    tipo: 'CIDR',
+    cidr: '',
+    ip_inicial: '',
+    ip_final: '',
+    descricao: '',
+  });
+  const [savingFavorite, setSavingFavorite] = useState(false);
+  const [favoriteFormError, setFavoriteFormError] = useState<string | null>(null);
+  const [confirmDeleteFavorite, setConfirmDeleteFavorite] = useState<ScanFavoriteRange | null>(null);
+
   const subnetInitializedRef = useRef(Boolean(subnetInput));
   const subnetInputRef = useRef<HTMLInputElement | null>(null);
+  const ipStartInputRef = useRef<HTMLInputElement | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
   const userStoppedScanRef = useRef(false);
   const [scanning, setScanning] = useState(false);
@@ -152,11 +214,12 @@ export function DiscoveryInventoryView({
   async function loadAll() {
     setLoadingInventory(true);
     try {
-      const [subRes, invRes, lastRes, groupsRes] = await Promise.all([
+      const [subRes, invRes, lastRes, groupsRes, favRes] = await Promise.all([
         api.getDiscoverySubnets(),
         api.listInventory(),
         api.getLastDiscoveryScan(),
         api.listGroups(),
+        api.listScanFavorites().catch(() => ({ favorites: [] as ScanFavoriteRange[] })),
       ]);
       setSubnets(subRes.subnets);
       if (!subnetInitializedRef.current) {
@@ -165,6 +228,7 @@ export function DiscoveryInventoryView({
       }
       setInventory(invRes.assets);
       setGroups(groupsRes.groups);
+      setFavorites(favRes.favorites);
       if (lastRes.result) {
         setScanResult(lastRes.result);
       }
@@ -281,9 +345,25 @@ export function DiscoveryInventoryView({
     return filteredInventory.slice(start, start + invPageSize);
   }, [filteredInventory, invPage, invPageSize]);
 
+  const ipRangeCheck = useMemo(() => {
+    if (!ipStartInput.trim() && !ipEndInput.trim()) return null;
+    return validateIpRange(ipStartInput, ipEndInput);
+  }, [ipStartInput, ipEndInput]);
+
+  function updateScanMode(nextMode: ArpScanMode) {
+    setScanMode(nextMode);
+    setSelectedFavoriteId(null);
+    try {
+      window.localStorage.setItem('netpulse_arp_mode', nextMode);
+    } catch {
+      // ignora
+    }
+  }
+
   function updateSubnetValue(nextValue: string) {
     subnetInitializedRef.current = true;
     setSubnetInput(nextValue);
+    setSelectedFavoriteId(null);
     try {
       const trimmed = nextValue.trim();
       if (isValidCidrSubnet(trimmed)) {
@@ -294,20 +374,219 @@ export function DiscoveryInventoryView({
     }
   }
 
-  async function handleRunScan() {
-    const trimmedSubnet = subnetInput.trim();
-    if (!isValidCidrSubnet(trimmedSubnet)) {
-      setFeedback({
-        type: 'error',
-        text: 'Sub-rede CIDR inválida. Informe uma faixa entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
-      });
+  function updateIpStartValue(nextValue: string) {
+    setIpStartInput(nextValue);
+    setSelectedFavoriteId(null);
+    try {
+      if (isValidIpv4(nextValue.trim())) {
+        window.localStorage.setItem('netpulse_arp_range_start', nextValue.trim());
+      }
+    } catch {
+      // ignora
+    }
+  }
+
+  function updateIpEndValue(nextValue: string) {
+    setIpEndInput(nextValue);
+    setSelectedFavoriteId(null);
+    try {
+      if (isValidIpv4(nextValue.trim())) {
+        window.localStorage.setItem('netpulse_arp_range_end', nextValue.trim());
+      }
+    } catch {
+      // ignora
+    }
+  }
+
+  function handleSelectFavorite(fav: ScanFavoriteRange) {
+    setFeedback(null);
+    if (fav.tipo === 'FAIXA') {
+      setScanMode('faixa');
+      setIpStartInput(fav.ip_inicial ?? '');
+      setIpEndInput(fav.ip_final ?? '');
+      try {
+        window.localStorage.setItem('netpulse_arp_mode', 'faixa');
+        if (fav.ip_inicial) window.localStorage.setItem('netpulse_arp_range_start', fav.ip_inicial);
+        if (fav.ip_final) window.localStorage.setItem('netpulse_arp_range_end', fav.ip_final);
+      } catch {
+        // ignora
+      }
+    } else {
+      setScanMode('cidr');
+      subnetInitializedRef.current = true;
+      setSubnetInput(fav.cidr ?? '');
+      try {
+        window.localStorage.setItem('netpulse_arp_mode', 'cidr');
+        if (fav.cidr) window.localStorage.setItem('netpulse_arp_subnet', fav.cidr);
+      } catch {
+        // ignora
+      }
+    }
+    setSelectedFavoriteId(fav.id);
+  }
+
+  function openSaveFavoriteModal() {
+    setEditingFavorite(null);
+    setFavoriteFormError(null);
+    setFavoriteForm({
+      nome: '',
+      tipo: scanMode === 'faixa' ? 'FAIXA' : 'CIDR',
+      cidr: subnetInput.trim(),
+      ip_inicial: ipStartInput.trim(),
+      ip_final: ipEndInput.trim(),
+      descricao: '',
+    });
+    setFavoriteModalOpen(true);
+  }
+
+  function openEditFavoriteModal(fav: ScanFavoriteRange) {
+    setEditingFavorite(fav);
+    setFavoriteFormError(null);
+    setFavoriteForm({
+      nome: fav.nome,
+      tipo: fav.tipo,
+      cidr: fav.cidr ?? '',
+      ip_inicial: fav.ip_inicial ?? '',
+      ip_final: fav.ip_final ?? '',
+      descricao: fav.descricao ?? '',
+    });
+    setFavoriteModalOpen(true);
+  }
+
+  async function handleSubmitFavorite(e: React.FormEvent) {
+    e.preventDefault();
+    setFavoriteFormError(null);
+    const payload: ScanFavoriteRangePayload = {
+      nome: favoriteForm.nome.trim(),
+      tipo: favoriteForm.tipo,
+      cidr: favoriteForm.tipo === 'CIDR' ? favoriteForm.cidr.trim() : null,
+      ip_inicial: favoriteForm.tipo === 'FAIXA' ? favoriteForm.ip_inicial.trim() : null,
+      ip_final: favoriteForm.tipo === 'FAIXA' ? favoriteForm.ip_final.trim() : null,
+      descricao: favoriteForm.descricao.trim(),
+    };
+    const err = validateScanFavoriteInput(payload);
+    if (err) {
+      setFavoriteFormError(err);
       return;
     }
 
+    setSavingFavorite(true);
     try {
-      window.localStorage.setItem('netpulse_arp_subnet', trimmedSubnet);
-    } catch {
-      // ignora
+      if (editingFavorite) {
+        const res = await api.updateScanFavorite(editingFavorite.id, payload);
+        setFavorites((prev) =>
+          prev
+            .map((item) => (item.id === res.favorite.id ? res.favorite : item))
+            .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
+        );
+        if (selectedFavoriteId === res.favorite.id) {
+          handleSelectFavorite(res.favorite);
+        }
+        setFeedback({
+          type: 'success',
+          text: `Faixa favorita "${res.favorite.nome}" atualizada e registrada na auditoria.`,
+        });
+      } else {
+        const res = await api.createScanFavorite(payload);
+        setFavorites((prev) =>
+          [...prev, res.favorite].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
+        );
+        handleSelectFavorite(res.favorite);
+        setFeedback({
+          type: 'success',
+          text: `Faixa favorita "${res.favorite.nome}" salva para seleção em 1 clique.`,
+        });
+      }
+      setFavoriteModalOpen(false);
+    } catch (err: unknown) {
+      setFavoriteFormError(
+        err instanceof Error ? err.message : 'Não foi possível salvar a faixa favorita.',
+      );
+    } finally {
+      setSavingFavorite(false);
+    }
+  }
+
+  async function handleConfirmDeleteFavorite() {
+    if (!confirmDeleteFavorite) return;
+    try {
+      await api.deleteScanFavorite(confirmDeleteFavorite.id);
+      setFavorites((prev) => prev.filter((item) => item.id !== confirmDeleteFavorite.id));
+      if (selectedFavoriteId === confirmDeleteFavorite.id) {
+        setSelectedFavoriteId(null);
+      }
+      setFeedback({
+        type: 'success',
+        text: `Faixa favorita "${confirmDeleteFavorite.nome}" excluída e registrada na auditoria.`,
+      });
+      setConfirmDeleteFavorite(null);
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao excluir faixa favorita.',
+      });
+    }
+  }
+
+  async function handleRunScan() {
+    let scanRequest:
+      | { modo: 'cidr'; subnet: string }
+      | { modo: 'faixa'; ip_inicial: string; ip_final: string };
+
+    if (scanMode === 'faixa') {
+      const startTrim = ipStartInput.trim();
+      const endTrim = ipEndInput.trim();
+      const check = validateIpRange(startTrim, endTrim);
+      if (!check.valid) {
+        setFeedback({
+          type: 'error',
+          text:
+            check.error ||
+            'Informe um IP inicial e um IP final válidos (com IP inicial menor ou igual ao IP final).',
+        });
+        return;
+      }
+      try {
+        window.localStorage.setItem('netpulse_arp_mode', 'faixa');
+        window.localStorage.setItem('netpulse_arp_range_start', startTrim);
+        window.localStorage.setItem('netpulse_arp_range_end', endTrim);
+      } catch {
+        // ignora
+      }
+      scanRequest = { modo: 'faixa', ip_inicial: startTrim, ip_final: endTrim };
+    } else {
+      const trimmedSubnet = subnetInput.trim();
+      const rangeShorthand = parseIpRangeNotation(trimmedSubnet);
+      if (rangeShorthand) {
+        const check = validateIpRange(rangeShorthand.ip_inicial, rangeShorthand.ip_final);
+        if (!check.valid) {
+          setFeedback({
+            type: 'error',
+            text: check.error || 'Faixa de IPs inválida.',
+          });
+          return;
+        }
+        scanRequest = {
+          modo: 'faixa',
+          ip_inicial: rangeShorthand.ip_inicial,
+          ip_final: rangeShorthand.ip_final,
+        };
+      } else {
+        if (!isValidCidrSubnet(trimmedSubnet)) {
+          setFeedback({
+            type: 'error',
+            text: 'Sub-rede CIDR inválida. Informe uma faixa entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
+          });
+          return;
+        }
+        try {
+          window.localStorage.setItem('netpulse_arp_mode', 'cidr');
+          window.localStorage.setItem('netpulse_arp_subnet', trimmedSubnet);
+        } catch {
+          // ignora
+        }
+        scanRequest = { modo: 'cidr', subnet: trimmedSubnet };
+      }
     }
 
     const controller = new AbortController();
@@ -319,7 +598,7 @@ export function DiscoveryInventoryView({
     setScanPage(1);
 
     try {
-      const result = await api.runArpScan(trimmedSubnet, controller.signal);
+      const result = await api.runArpScan(scanRequest, controller.signal);
       setScanResult(result);
       setScanPage(1);
       const invRes = await api.listInventory();
@@ -331,9 +610,13 @@ export function DiscoveryInventoryView({
           text: `Varredura interrompida pelo usuário. Exibindo ${result.summary.total_found} dispositivo(s) encontrados até o momento da pausa.`,
         });
       } else {
+        const targetLabel =
+          result.modo === 'faixa' || result.subnet.startsWith('Faixa ')
+            ? `na ${result.subnet}`
+            : `na sub-rede ${result.subnet}`;
         setFeedback({
           type: 'success',
-          text: `Varredura ARP concluída em ${(result.duration_ms / 1000).toFixed(1)}s na sub-rede ${result.subnet}: ${result.summary.total_found} dispositivo(s) encontrados (${result.summary.pendentes} pendentes, ${result.summary.ips_atualizados} IP(s) atualizados).`,
+          text: `Varredura ARP concluída em ${(result.duration_ms / 1000).toFixed(1)}s ${targetLabel}: ${result.summary.total_found} dispositivo(s) encontrados (${result.summary.pendentes} pendentes, ${result.summary.ips_atualizados} IP(s) atualizados).`,
         });
       }
     } catch (err: unknown) {
@@ -799,64 +1082,152 @@ export function DiscoveryInventoryView({
       {tab === 'scan' && (
         <div className="space-y-4">
           <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-              <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
-                {subnets.length > 0 && (
-                  <div>
-                    <label htmlFor="subnet-preset" className="block text-xs font-medium text-slate-700">
-                      Interfaces de rede detectadas
-                    </label>
-                    <select
-                      id="subnet-preset"
-                      value={subnets.some((s) => s.cidr === subnetInput.trim()) ? subnetInput.trim() : '__custom__'}
-                      onChange={(e) => {
-                        if (e.target.value !== '__custom__') {
-                          updateSubnetValue(e.target.value);
-                        } else {
+            <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+              <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className={scanMode === 'faixa' ? 'md:col-span-4' : 'md:col-span-6'}>
+                  <label htmlFor="subnet-preset" className="block text-xs font-medium text-slate-700">
+                    Interfaces de rede detectadas
+                  </label>
+                  <select
+                    id="subnet-preset"
+                    value={
+                      scanMode === 'faixa'
+                        ? '__range__'
+                        : subnets.some((s) => s.cidr === subnetInput.trim())
+                          ? subnetInput.trim()
+                          : '__custom__'
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__range__') {
+                        updateScanMode('faixa');
+                        if (!ipStartInput.trim() && subnetInput.includes('/')) {
+                          const basePrefix = subnetInput.trim().split('/')[0].split('.').slice(0, 3).join('.');
+                          if (basePrefix) {
+                            setIpStartInput(`${basePrefix}.1`);
+                            setIpEndInput(`${basePrefix}.50`);
+                          }
+                        }
+                        window.setTimeout(() => {
+                          ipStartInputRef.current?.focus();
+                          ipStartInputRef.current?.select();
+                        }, 30);
+                      } else if (val === '__custom__') {
+                        updateScanMode('cidr');
+                        window.setTimeout(() => {
                           subnetInputRef.current?.focus();
                           subnetInputRef.current?.select();
-                        }
-                      }}
-                      className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
-                    >
-                      {subnets.map((s) => (
-                        <option key={s.cidr} value={s.cidr}>
-                          {s.cidr} — {s.interface_name} ({s.ip_address})
-                        </option>
-                      ))}
-                      <option value="__custom__">Sub-rede personalizada...</option>
-                    </select>
-                  </div>
-                )}
-
-                <div>
-                  <label htmlFor="subnet-cidr" className="block text-xs font-medium text-slate-700">
-                    Sub-rede CIDR para Varredura ARP (/8 a /30)
-                  </label>
-                  <input
-                    ref={subnetInputRef}
-                    id="subnet-cidr"
-                    type="text"
-                    value={subnetInput}
-                    onChange={(e) => updateSubnetValue(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && canEdit && !scanning) {
-                        e.preventDefault();
-                        void handleRunScan();
+                        }, 30);
+                      } else {
+                        updateScanMode('cidr');
+                        updateSubnetValue(val);
                       }
                     }}
-                    placeholder="192.168.1.0/24 ou 10.0.0.0/16"
-                    className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
-                      subnetInput.trim() && !isValidCidrSubnet(subnetInput)
-                        ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
-                        : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
-                    }`}
-                  />
+                    className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+                  >
+                    {subnets.map((s) => (
+                      <option key={s.cidr} value={s.cidr}>
+                        {s.cidr} — {s.interface_name} ({s.ip_address})
+                      </option>
+                    ))}
+                    <option value="__custom__">Sub-rede personalizada...</option>
+                    <option value="__range__">Faixa específica de IPs (Início - Fim)</option>
+                  </select>
                 </div>
+
+                {scanMode === 'cidr' ? (
+                  <div className="md:col-span-6">
+                    <label htmlFor="subnet-cidr" className="block text-xs font-medium text-slate-700">
+                      Sub-rede CIDR para Varredura ARP (/8 a /30)
+                    </label>
+                    <input
+                      ref={subnetInputRef}
+                      id="subnet-cidr"
+                      type="text"
+                      value={subnetInput}
+                      onChange={(e) => updateSubnetValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && canEdit && !scanning) {
+                          e.preventDefault();
+                          void handleRunScan();
+                        }
+                      }}
+                      placeholder="192.168.1.0/24 ou 10.0.0.0/16"
+                      className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
+                        subnetInput.trim() &&
+                        !isValidCidrSubnet(subnetInput) &&
+                        !parseIpRangeNotation(subnetInput)
+                          ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                          : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
+                      }`}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div className="md:col-span-4">
+                      <label htmlFor="scan-ip-start" className="block text-xs font-medium text-slate-700">
+                        IP Inicial
+                      </label>
+                      <input
+                        ref={ipStartInputRef}
+                        id="scan-ip-start"
+                        type="text"
+                        value={ipStartInput}
+                        onChange={(e) => updateIpStartValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && canEdit && !scanning) {
+                            e.preventDefault();
+                            void handleRunScan();
+                          }
+                        }}
+                        placeholder="192.168.1.10"
+                        className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
+                          ipStartInput.trim() && !isValidIpv4(ipStartInput)
+                            ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                            : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
+                        }`}
+                      />
+                    </div>
+                    <div className="md:col-span-4">
+                      <label htmlFor="scan-ip-end" className="block text-xs font-medium text-slate-700">
+                        IP Final
+                      </label>
+                      <input
+                        id="scan-ip-end"
+                        type="text"
+                        value={ipEndInput}
+                        onChange={(e) => updateIpEndValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && canEdit && !scanning) {
+                            e.preventDefault();
+                            void handleRunScan();
+                          }
+                        }}
+                        placeholder="192.168.1.50"
+                        className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
+                          ipEndInput.trim() && (!isValidIpv4(ipEndInput) || (ipRangeCheck && !ipRangeCheck.valid))
+                            ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                            : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
+                        }`}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
 
               {canEdit && (
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={openSaveFavoriteModal}
+                    title="Salvar sub-rede ou faixa atual nos Favoritos"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Star className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Salvar Favorito</span>
+                  </button>
+
                   <button
                     type="button"
                     disabled={scanning}
@@ -890,8 +1261,121 @@ export function DiscoveryInventoryView({
               )}
             </div>
 
+            {/* Contador dinâmico de hosts quando estiver em modo Faixa específica */}
+            {scanMode === 'faixa' && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {ipRangeCheck === null ? (
+                  <span className="text-slate-500">
+                    Informe o <strong>IP Inicial</strong> e o <strong>IP Final</strong> para calcular a quantidade de endereços da faixa.
+                  </span>
+                ) : ipRangeCheck.valid ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-sky-700 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {ipRangeCheck.count.toLocaleString('pt-BR')}{' '}
+                      {ipRangeCheck.count === 1
+                        ? 'endereço IP será verificado'
+                        : 'endereços IP serão verificados'}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{ipRangeCheck.error}</span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Barra de Faixas Favoritas (Seleção em 1 clique) */}
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5 shrink-0">
+                <Star className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                <span>Faixas Favoritas:</span>
+              </span>
+
+              {favorites.length === 0 ? (
+                <span className="text-xs text-slate-400">
+                  Nenhuma faixa salva ainda. Use <strong>Salvar Favorito</strong> para selecionar sub-redes e VLANs em 1 clique.
+                </span>
+              ) : (
+                <>
+                  {favorites.map((fav) => {
+                    const isSelected = selectedFavoriteId === fav.id;
+                    const rangeSummary =
+                      fav.tipo === 'CIDR'
+                        ? fav.cidr
+                        : `${fav.ip_inicial} - ${fav.ip_final}`;
+                    return (
+                      <div
+                        key={fav.id}
+                        className={`inline-flex items-center rounded-lg border text-xs transition-colors ${
+                          isSelected
+                            ? 'border-sky-500 bg-sky-50 text-sky-900 ring-1 ring-sky-500/25'
+                            : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectFavorite(fav)}
+                          title={
+                            fav.descricao
+                              ? `${fav.nome} (${rangeSummary}) — ${fav.descricao}`
+                              : `Selecionar ${fav.nome} (${rangeSummary})`
+                          }
+                          className="min-h-[32px] px-2.5 py-1 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Star
+                            className={`w-3 h-3 shrink-0 ${
+                              isSelected ? 'text-amber-500 fill-amber-400' : 'text-amber-500'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="font-semibold">{fav.nome}</span>
+                          <span className="font-mono text-[11px] opacity-80">({rangeSummary})</span>
+                        </button>
+                        {canEdit && (
+                          <div className="inline-flex items-center border-l border-slate-200/80 px-1 gap-0.5">
+                            <button
+                              type="button"
+                              title={`Editar favorito ${fav.nome}`}
+                              aria-label={`Editar favorito ${fav.nome}`}
+                              onClick={() => openEditFavoriteModal(fav)}
+                              className="w-6 h-6 inline-flex items-center justify-center rounded text-slate-500 hover:text-sky-700 hover:bg-sky-100/70 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              title={`Excluir favorito ${fav.nome}`}
+                              aria-label={`Excluir favorito ${fav.nome}`}
+                              onClick={() => setConfirmDeleteFavorite(fav)}
+                              className="w-6 h-6 inline-flex items-center justify-center rounded text-slate-500 hover:text-red-700 hover:bg-red-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setManageFavoritesOpen(true)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer ml-auto"
+                    >
+                      <Settings2 className="w-3 h-3" aria-hidden="true" />
+                      <span>Gerenciar Favoritos</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
             <p className="text-xs text-slate-500">
-              A varredura aceita qualquer faixa CIDR entre <strong>/8 e /30</strong>, dispara consultas rápidas na rede, lê a tabela ARP real do sistema, identifica o <strong>Fabricante (OUI)</strong> pelo MAC Address, tenta coletar <strong>Modelo/Firmware</strong> (SNMP, HTTP e SSH) e concilia automaticamente mudanças de IP via DHCP.
+              A varredura aceita qualquer faixa CIDR entre <strong>/8 e /30</strong> ou uma <strong>Faixa específica de IPs (Início - Fim)</strong>, dispara consultas rápidas na rede, lê a tabela ARP real do sistema, identifica o <strong>Fabricante (OUI)</strong> pelo MAC Address, tenta coletar <strong>Modelo/Firmware</strong> (SNMP, HTTP e SSH) e concilia automaticamente mudanças de IP via DHCP.
             </p>
             {scanResult?.scan_note && (
               <p className="text-xs text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
@@ -907,7 +1391,10 @@ export function DiscoveryInventoryView({
               </p>
               {scanResult && (
                 <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  Sub-rede {scanResult.subnet} · {new Date(scanResult.scanned_at).toLocaleTimeString('pt-BR')} ·{' '}
+                  {scanResult.modo === 'faixa' || scanResult.subnet.startsWith('Faixa ')
+                    ? scanResult.subnet
+                    : `Sub-rede ${scanResult.subnet}`}{' '}
+                  · {new Date(scanResult.scanned_at).toLocaleTimeString('pt-BR')} ·{' '}
                   {(scanResult.duration_ms / 1000).toFixed(1)}s
                 </p>
               )}
@@ -917,7 +1404,9 @@ export function DiscoveryInventoryView({
               <div className="p-10 text-center space-y-2">
                 <Radar className="w-8 h-8 text-sky-600 mx-auto animate-spin" aria-hidden="true" />
                 <p className="text-sm font-medium text-slate-900">
-                  Varrendo sub-rede {subnetInput}...
+                  {scanMode === 'faixa'
+                    ? `Varrendo faixa ${ipStartInput.trim()} - ${ipEndInput.trim()}...`
+                    : `Varrendo sub-rede ${subnetInput}...`}
                 </p>
                 <p className="text-xs text-slate-500">
                   Descobrindo IPs ativos, lendo tabela ARP, consultando fabricantes (OUI) e banners SNMP/HTTP/SSH.
@@ -1805,6 +2294,325 @@ export function DiscoveryInventoryView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: SALVAR / EDITAR FAIXA FAVORITA */}
+      {favoriteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="favorite-modal-title"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setFavoriteModalOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl z-10 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Star className="w-4 h-4 text-amber-500" aria-hidden="true" />
+                <h2 id="favorite-modal-title" className="font-display text-base font-semibold text-slate-900">
+                  {editingFavorite ? 'Editar Faixa Favorita' : 'Salvar Faixa Favorita'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar modal de favorito"
+                onClick={() => setFavoriteModalOpen(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitFavorite} className="p-5 space-y-3.5">
+              {favoriteFormError && (
+                <div role="alert" className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800">
+                  {favoriteFormError}
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="fav-nome" className="block text-xs font-medium text-slate-700">
+                  Nome da Faixa / VLAN *
+                </label>
+                <input
+                  id="fav-nome"
+                  type="text"
+                  required
+                  value={favoriteForm.nome}
+                  onChange={(e) => setFavoriteForm({ ...favoriteForm, nome: e.target.value })}
+                  placeholder="Ex.: VLAN Switches, VLAN Câmeras, Servidores"
+                  className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="fav-tipo" className="block text-xs font-medium text-slate-700">
+                  Tipo de Varredura
+                </label>
+                <select
+                  id="fav-tipo"
+                  value={favoriteForm.tipo}
+                  onChange={(e) =>
+                    setFavoriteForm({ ...favoriteForm, tipo: e.target.value as ScanFavoriteType })
+                  }
+                  className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
+                >
+                  <option value="CIDR">Sub-rede CIDR (/8 a /30)</option>
+                  <option value="FAIXA">Faixa específica de IPs (Início - Fim)</option>
+                </select>
+              </div>
+
+              {favoriteForm.tipo === 'CIDR' ? (
+                <div>
+                  <label htmlFor="fav-cidr" className="block text-xs font-medium text-slate-700">
+                    Sub-rede CIDR *
+                  </label>
+                  <input
+                    id="fav-cidr"
+                    type="text"
+                    required
+                    value={favoriteForm.cidr}
+                    onChange={(e) => setFavoriteForm({ ...favoriteForm, cidr: e.target.value })}
+                    placeholder="10.81.18.0/24"
+                    className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="fav-ip-start" className="block text-xs font-medium text-slate-700">
+                      IP Inicial *
+                    </label>
+                    <input
+                      id="fav-ip-start"
+                      type="text"
+                      required
+                      value={favoriteForm.ip_inicial}
+                      onChange={(e) =>
+                        setFavoriteForm({ ...favoriteForm, ip_inicial: e.target.value })
+                      }
+                      placeholder="192.168.1.10"
+                      className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="fav-ip-end" className="block text-xs font-medium text-slate-700">
+                      IP Final *
+                    </label>
+                    <input
+                      id="fav-ip-end"
+                      type="text"
+                      required
+                      value={favoriteForm.ip_final}
+                      onChange={(e) =>
+                        setFavoriteForm({ ...favoriteForm, ip_final: e.target.value })
+                      }
+                      placeholder="192.168.1.50"
+                      className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="fav-desc" className="block text-xs font-medium text-slate-700">
+                  Descrição (opcional)
+                </label>
+                <input
+                  id="fav-desc"
+                  type="text"
+                  value={favoriteForm.descricao}
+                  onChange={(e) => setFavoriteForm({ ...favoriteForm, descricao: e.target.value })}
+                  placeholder="Observação breve sobre esta VLAN ou rede"
+                  className="mt-1 w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-sm focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFavoriteModalOpen(false)}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingFavorite}
+                  className="min-h-[36px] px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {savingFavorite ? 'Salvando...' : editingFavorite ? 'Salvar Alterações' : 'Salvar Favorito'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: GERENCIAR FAVORITOS */}
+      {manageFavoritesOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manage-favorites-title"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setManageFavoritesOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl z-10 overflow-hidden max-h-[85vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Star className="w-4 h-4 text-amber-500" aria-hidden="true" />
+                <h2 id="manage-favorites-title" className="font-display text-base font-semibold text-slate-900">
+                  Gerenciar Faixas Favoritas ({favorites.length})
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar gerenciador de favoritos"
+                onClick={() => setManageFavoritesOpen(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="p-5 space-y-2.5 overflow-y-auto">
+              {favorites.length === 0 ? (
+                <p className="text-sm text-slate-500 text-center py-6">
+                  Nenhuma faixa favorita cadastrada.
+                </p>
+              ) : (
+                favorites.map((fav) => (
+                  <div
+                    key={fav.id}
+                    className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900">{fav.nome}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                          {fav.tipo}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-slate-600 mt-0.5">
+                        {fav.tipo === 'CIDR' ? fav.cidr : `${fav.ip_inicial} - ${fav.ip_final}`}
+                      </p>
+                      {fav.descricao && (
+                        <p className="text-xs text-slate-500 mt-0.5 truncate">{fav.descricao}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectFavorite(fav);
+                          setManageFavoritesOpen(false);
+                        }}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 text-sky-800 text-xs font-semibold hover:bg-sky-100 cursor-pointer"
+                      >
+                        Usar
+                      </button>
+                      <button
+                        type="button"
+                        title={`Editar ${fav.nome}`}
+                        onClick={() => {
+                          setManageFavoritesOpen(false);
+                          openEditFavoriteModal(fav);
+                        }}
+                        className="w-8 h-8 rounded-lg border border-slate-200 inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        title={`Excluir ${fav.nome}`}
+                        onClick={() => {
+                          setManageFavoritesOpen(false);
+                          setConfirmDeleteFavorite(fav);
+                        }}
+                        className="w-8 h-8 rounded-lg border border-red-200 inline-flex items-center justify-center text-red-600 hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50/60 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setManageFavoritesOpen(false);
+                  openSaveFavoriteModal();
+                }}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Nova Faixa Favorita</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setManageFavoritesOpen(false)}
+                className="min-h-[34px] px-3.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRMAÇÃO DE EXCLUSÃO DE FAVORITO */}
+      {confirmDeleteFavorite && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setConfirmDeleteFavorite(null)}
+            aria-hidden="true"
+          />
+          <div className="relative w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 shadow-xl z-10 space-y-4">
+            <h3 className="font-display text-base font-semibold text-slate-900">
+              Excluir faixa favorita?
+            </h3>
+            <p className="text-sm text-slate-600">
+              Deseja remover a faixa favorita <strong>{confirmDeleteFavorite.nome}</strong> (
+              <span className="font-mono text-xs">
+                {confirmDeleteFavorite.tipo === 'CIDR'
+                  ? confirmDeleteFavorite.cidr
+                  : `${confirmDeleteFavorite.ip_inicial} - ${confirmDeleteFavorite.ip_final}`}
+              </span>
+              )? Nenhum ativo salvo no inventário será afetado.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteFavorite(null)}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteFavorite()}
+                className="min-h-[36px] px-4 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+              >
+                Confirmar Exclusão
+              </button>
+            </div>
           </div>
         </div>
       )}

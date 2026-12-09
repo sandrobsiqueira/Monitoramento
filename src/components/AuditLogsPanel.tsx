@@ -42,13 +42,25 @@ function summarizeAuditChange(log: AuditLogRecord): string {
       : String(next.nome ?? prev.nome ?? `#${log.entidade_id}`);
 
   if (log.acao === 'CREATE') {
-    const extra = next.ip_address ? ` (${String(next.ip_address)})` : '';
+    const extra = next.ip_address
+      ? ` (${String(next.ip_address)})`
+      : next.cidr
+        ? ` (${String(next.cidr)})`
+        : next.ip_inicial && next.ip_final
+          ? ` (${String(next.ip_inicial)} - ${String(next.ip_final)})`
+          : '';
     const grp = next.grupo_nome ? ` · Grupo: ${String(next.grupo_nome)}` : '';
     return `Criou ${log.entidade} "${nameHint}"${extra}${grp}`;
   }
 
   if (log.acao === 'DELETE') {
-    const extra = prev.ip_address ? ` (${String(prev.ip_address)})` : '';
+    const extra = prev.ip_address
+      ? ` (${String(prev.ip_address)})`
+      : prev.cidr
+        ? ` (${String(prev.cidr)})`
+        : prev.ip_inicial && prev.ip_final
+          ? ` (${String(prev.ip_inicial)} - ${String(prev.ip_final)})`
+          : '';
     return `Excluiu ${log.entidade} "${nameHint}"${extra}`;
   }
 
@@ -151,6 +163,7 @@ export function AuditLogsPanel() {
           <option value="todas">Todas as entidades</option>
           <option value="GrupoAtivo">GrupoAtivo</option>
           <option value="Ativo">Ativo</option>
+          <option value="FaixaFavorita">FaixaFavorita</option>
           <option value="ConfiguracaoSMTP">ConfiguracaoSMTP</option>
         </select>
 

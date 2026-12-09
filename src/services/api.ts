@@ -1,4 +1,5 @@
 import type {
+  ArpScanRequest,
   ArpScanResult,
   AssetFailureLogListResponse,
   AssetGroup,
@@ -14,6 +15,8 @@ import type {
   MonitoringMode,
   MonitoringSnapshotResponse,
   NetworkAsset,
+  ScanFavoriteRange,
+  ScanFavoriteRangePayload,
   SmtpSettingsPublic,
   SmtpSettingsUpdatePayload,
   SnmpTestPayload,
@@ -393,11 +396,44 @@ export const api = {
     return request<{ result: ArpScanResult | null }>('/api/discovery/last');
   },
 
-  runArpScan(subnet?: string, signal?: AbortSignal): Promise<ArpScanResult> {
+  runArpScan(
+    input?: string | ArpScanRequest,
+    signal?: AbortSignal,
+  ): Promise<ArpScanResult> {
+    const payload = typeof input === 'string' ? { subnet: input } : (input ?? {});
     return request<ArpScanResult>('/api/discovery/scan', {
       method: 'POST',
-      body: JSON.stringify({ subnet }),
+      body: JSON.stringify(payload),
       signal,
+    });
+  },
+
+  listScanFavorites(): Promise<{ favorites: ScanFavoriteRange[] }> {
+    return request<{ favorites: ScanFavoriteRange[] }>('/api/arp-scan/favoritos');
+  },
+
+  createScanFavorite(
+    payload: ScanFavoriteRangePayload,
+  ): Promise<{ favorite: ScanFavoriteRange }> {
+    return request<{ favorite: ScanFavoriteRange }>('/api/arp-scan/favoritos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateScanFavorite(
+    id: number,
+    payload: Partial<ScanFavoriteRangePayload>,
+  ): Promise<{ favorite: ScanFavoriteRange }> {
+    return request<{ favorite: ScanFavoriteRange }>(`/api/arp-scan/favoritos/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteScanFavorite(id: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/arp-scan/favoritos/${id}`, {
+      method: 'DELETE',
     });
   },
 
