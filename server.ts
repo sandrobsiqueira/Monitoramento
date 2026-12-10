@@ -1756,15 +1756,102 @@ app.post(
         subnet: typeof body.subnet === 'string' ? body.subnet : undefined,
         cidr: typeof body.cidr === 'string' ? body.cidr : undefined,
         subrede: typeof body.subrede === 'string' ? body.subrede : undefined,
+        mascara: typeof body.mascara === 'string' ? body.mascara : undefined,
         ip_inicial: typeof body.ip_inicial === 'string' ? body.ip_inicial : undefined,
         ip_final: typeof body.ip_final === 'string' ? body.ip_final : undefined,
         faixa: typeof body.faixa === 'string' ? body.faixa : undefined,
+        velocidade:
+          body.velocidade === 'leve' || body.velocidade === 'normal' || body.velocidade === 'turbo'
+            ? body.velocidade
+            : undefined,
+        max_workers: body.max_workers !== undefined ? Number(body.max_workers) : undefined,
+        coletar_banners: Boolean(body.coletar_banners),
       });
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Falha ao executar varredura ARP na rede.',
       });
+    }
+  },
+);
+
+// Endpoint SSE (text/event-stream) para streaming progressivo em tempo real da Varredura ARP
+app.post(
+  '/api/discovery/scan/stream',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body ?? {};
+    req.setTimeout(0);
+    res.setTimeout(0);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    // Em requisições POST, req 'close' dispara logo após ler o body JSON;
+    // devemos monitorar res 'close' para detectar desconexão real do cliente.
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        closed = true;
+      }
+    });
+
+    const keepAliveTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        closed = true;
+      }
+    }, 15_000);
+
+    const sendSse = (event: string, data: unknown) => {
+      if (closed || res.writableEnded) return;
+      try {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        closed = true;
+      }
+    };
+
+    try {
+      const result = await runArpDiscoveryScan(
+        {
+          modo: body.modo === 'faixa' ? 'faixa' : body.modo === 'cidr' ? 'cidr' : undefined,
+          subnet: typeof body.subnet === 'string' ? body.subnet : undefined,
+          cidr: typeof body.cidr === 'string' ? body.cidr : undefined,
+          subrede: typeof body.subrede === 'string' ? body.subrede : undefined,
+          mascara: typeof body.mascara === 'string' ? body.mascara : undefined,
+          ip_inicial: typeof body.ip_inicial === 'string' ? body.ip_inicial : undefined,
+          ip_final: typeof body.ip_final === 'string' ? body.ip_final : undefined,
+          faixa: typeof body.faixa === 'string' ? body.faixa : undefined,
+          velocidade:
+            body.velocidade === 'leve' || body.velocidade === 'normal' || body.velocidade === 'turbo'
+              ? body.velocidade
+              : undefined,
+          max_workers: body.max_workers !== undefined ? Number(body.max_workers) : undefined,
+          coletar_banners: Boolean(body.coletar_banners),
+        },
+        {
+          onStart: (info) => sendSse('start', info),
+          onDevice: (device) => sendSse('device', device),
+          onProgress: (progress) => sendSse('progress', progress),
+        },
+      );
+      sendSse('done', result);
+    } catch (err: unknown) {
+      sendSse('error', {
+        error: err instanceof Error ? err.message : 'Falha ao executar varredura ARP na rede.',
+      });
+    } finally {
+      clearInterval(keepAliveTimer);
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
   },
 );

@@ -11,6 +11,7 @@ import {
   isIpInRange,
   parseArpTableOutput,
   parseSnmpSysDescrFromPacket,
+  resolveScanSpeed,
   stopActiveArpScan,
 } from './arpDiscovery';
 import { buildPaginationRange } from '../utils/pagination';
@@ -23,8 +24,11 @@ import {
   ipv4ToInt,
   isValidCidrSubnet,
   isValidIpv4,
+  netmaskToPrefixStrict,
   normalizeMacAddress,
   parseIpRangeNotation,
+  parseSubnetInput,
+  prefixToNetmask,
   validateInventoryInput,
   validateIpRange,
   validateScanFavoriteInput,
@@ -259,4 +263,42 @@ test('validateScanFavoriteInput validates CIDR and IP range favorites properly',
       ip_final: '192.168.1.10',
     }),
   );
+});
+
+test('parseSubnetInput e netmaskToPrefixStrict aceitam CIDR /8-/30 e máscara decimal completa', () => {
+  assert.equal(netmaskToPrefixStrict('255.255.255.0'), 24);
+  assert.equal(netmaskToPrefixStrict('255.255.240.0'), 20);
+  assert.equal(netmaskToPrefixStrict('255.0.0.0'), 8);
+  assert.equal(netmaskToPrefixStrict('255.255.255.252'), 30);
+  assert.equal(netmaskToPrefixStrict('255.0.255.0'), null);
+  assert.equal(netmaskToPrefixStrict('255.255.255.255'), null);
+  assert.equal(prefixToNetmask(20), '255.255.240.0');
+
+  const p1 = parseSubnetInput('10.81.0.0/255.255.240.0');
+  assert.ok(p1);
+  assert.equal(p1.cidr, '10.81.0.0/20');
+  assert.equal(p1.netmask, '255.255.240.0');
+  assert.equal(p1.totalHosts, 4094);
+
+  const p2 = parseSubnetInput('10.81.18.5', '255.255.240.0');
+  assert.ok(p2);
+  assert.equal(p2.cidr, '10.81.16.0/20');
+
+  const p3 = parseSubnetInput('192.168.1.50', '/24');
+  assert.ok(p3);
+  assert.equal(p3.cidr, '192.168.1.0/24');
+  assert.equal(p3.totalHosts, 254);
+
+  assert.equal(isValidCidrSubnet('192.168.1.0/255.255.255.0'), true);
+  assert.equal(parseSubnetInput('10.81.0.0/31'), null);
+  assert.equal(parseSubnetInput('10.81.0.0/7'), null);
+});
+
+test('resolveScanSpeed mapeia leve(32), normal(64), turbo(128) e aplica clamp seguro', () => {
+  assert.deepEqual(resolveScanSpeed('leve'), { velocidade: 'leve', maxWorkers: 32 });
+  assert.deepEqual(resolveScanSpeed('normal'), { velocidade: 'normal', maxWorkers: 64 });
+  assert.deepEqual(resolveScanSpeed('turbo'), { velocidade: 'turbo', maxWorkers: 128 });
+  assert.deepEqual(resolveScanSpeed(undefined), { velocidade: 'normal', maxWorkers: 64 });
+  assert.deepEqual(resolveScanSpeed(undefined, 999), { velocidade: 'turbo', maxWorkers: 128 });
+  assert.deepEqual(resolveScanSpeed(undefined, 2), { velocidade: 'leve', maxWorkers: 8 });
 });

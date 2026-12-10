@@ -1,14 +1,19 @@
-import { execFile, type ChildProcess } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import dgram from 'dgram';
 import dns from 'dns';
+import fs from 'fs';
 import http from 'http';
 import net from 'net';
 import os from 'os';
+import path from 'path';
+import readline from 'readline';
 import { performance } from 'perf_hooks';
 import type {
   ArpScanMode,
+  ArpScanProgressEvent,
   ArpScanRequest,
   ArpScanResult,
+  ArpScanSpeed,
   DiscoveredDevice,
   LocalSubnetOption,
 } from '../types/models';
@@ -20,6 +25,8 @@ import {
   MAX_ARP_RANGE_HOSTS,
   normalizeMacAddress,
   parseIpRangeNotation,
+  parseSubnetInput,
+  prefixToNetmask,
   validateIpRange,
 } from '../utils/validation';
 import { recordAuditLog } from './auditService';
@@ -66,26 +73,23 @@ export interface CidrBounds {
   network: number;
   broadcast: number;
   prefix: number;
+  netmask: string;
   totalHosts: number;
   baseIp: string;
   normalizedCidr: string;
 }
 
-export function getCidrBounds(cidr: string): CidrBounds | null {
-  if (!isValidCidrSubnet(cidr)) return null;
-  const [ipPart, prefixStr] = cidr.trim().split('/');
-  const prefix = Number(prefixStr);
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  const network = (ipToInt(ipPart) & mask) >>> 0;
-  const broadcast = (network | (~mask >>> 0)) >>> 0;
-  const totalHosts = Math.max(0, broadcast - network - 1);
+export function getCidrBounds(cidr: string, extraMask?: string): CidrBounds | null {
+  const parsed = parseSubnetInput(cidr, extraMask);
+  if (!parsed) return null;
   return {
-    network,
-    broadcast,
-    prefix,
-    totalHosts,
-    baseIp: ipPart,
-    normalizedCidr: `${intToIp(network)}/${prefix}`,
+    network: parsed.networkInt,
+    broadcast: parsed.broadcastInt,
+    prefix: parsed.prefix,
+    netmask: parsed.netmask,
+    totalHosts: parsed.totalHosts,
+    baseIp: parsed.inputIp,
+    normalizedCidr: parsed.cidr,
   };
 }
 
@@ -171,12 +175,10 @@ export function buildSweepTargetsForCidr(
 }
 
 export function isIpInCidr(ip: string, cidr: string): boolean {
-  if (!isValidCidrSubnet(cidr)) return false;
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return false;
-  const [netIp, prefixStr] = cidr.trim().split('/');
-  const prefix = Number(prefixStr);
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  return ((ipToInt(ip) & mask) >>> 0) === ((ipToInt(netIp) & mask) >>> 0);
+  const bounds = getCidrBounds(cidr);
+  if (!bounds || !isValidIpv4(ip)) return false;
+  const mask = bounds.prefix === 0 ? 0 : (0xffffffff << (32 - bounds.prefix)) >>> 0;
+  return ((ipToInt(ip) & mask) >>> 0) === bounds.network;
 }
 
 export function isIpInRange(ip: string, startInt: number, endInt: number): boolean {
@@ -316,8 +318,32 @@ export function parseArpTableOutput(output: string, platform: NodeJS.Platform): 
 }
 
 const activePingChildren = new Set<ChildProcess>();
+let activeScannerChild: ChildProcess | null = null;
+
+function killActiveScannerChild(): void {
+  const child = activeScannerChild;
+  if (!child) return;
+  try {
+    if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+      child.stdin.write('STOP\n');
+      child.stdin.end();
+    }
+  } catch {
+    // ignore
+  }
+  setTimeout(() => {
+    try {
+      if (!child.killed && child.exitCode === null) {
+        child.kill();
+      }
+    } catch {
+      // ignore
+    }
+  }, 350).unref?.();
+}
 
 function killActivePingChildren(): void {
+  killActiveScannerChild();
   for (const child of activePingChildren) {
     try {
       child.kill();
@@ -683,16 +709,450 @@ export function clearLastArpScanResult(): void {
   lastScanResult = null;
 }
 
+export interface ArpScanStreamCallbacks {
+  onStart?: (info: {
+    subnet: string;
+    netmask: string | null;
+    modo: ArpScanMode;
+    total_targets: number;
+    velocidade: ArpScanSpeed;
+    max_workers: number;
+    started_at: string;
+  }) => void;
+  onDevice?: (device: DiscoveredDevice) => void;
+  onProgress?: (progress: ArpScanProgressEvent) => void;
+}
+
+export const ARP_SPEED_WORKERS: Record<ArpScanSpeed, number> = {
+  leve: 32,
+  normal: 64,
+  turbo: 128,
+};
+
+export function resolveScanSpeed(
+  velocidade?: string | null,
+  maxWorkers?: number | null,
+): { velocidade: ArpScanSpeed; maxWorkers: number } {
+  const norm = String(velocidade ?? '').trim().toLowerCase();
+  let speed: ArpScanSpeed =
+    norm === 'leve' || norm === 'turbo' || norm === 'normal' ? (norm as ArpScanSpeed) : 'normal';
+  let workers = ARP_SPEED_WORKERS[speed];
+
+  if (typeof maxWorkers === 'number' && Number.isFinite(maxWorkers)) {
+    workers = Math.max(8, Math.min(128, Math.round(maxWorkers)));
+    if (workers <= 32) speed = 'leve';
+    else if (workers >= 96) speed = 'turbo';
+    else speed = 'normal';
+  }
+  return { velocidade: speed, maxWorkers: workers };
+}
+
+function findFastScannerPythonScript(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'scripts', 'arp_fast_scanner.py'),
+    path.resolve(path.dirname(process.execPath), '..', '..', 'scripts', 'arp_fast_scanner.py'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function buildPowerShellSendArpScript(
+  modo: ArpScanMode,
+  subnet: string,
+  ipInicial: string | null,
+  ipFinal: string | null,
+  maxWorkers: number,
+): string {
+  // Motor fallback Win32 SendARP nativo em .NET P/Invoke (zero Python, zero Nmap/Npcap)
+  const targetExpr =
+    modo === 'faixa' && ipInicial && ipFinal
+      ? `$s = [System.Net.IPAddress]::Parse('${ipInicial}').GetAddressBytes(); [Array]::Reverse($s); $startU = [BitConverter]::ToUInt32($s,0); $e = [System.Net.IPAddress]::Parse('${ipFinal}').GetAddressBytes(); [Array]::Reverse($e); $endU = [BitConverter]::ToUInt32($e,0)`
+      : (() => {
+          const b = getCidrBounds(subnet)!;
+          const cap = Math.min(b.totalHosts, MAX_ARP_RANGE_HOSTS);
+          const first = (b.network + 1) >>> 0;
+          const last = (b.network + cap) >>> 0;
+          return `$startU = [uint32]${first}; $endU = [uint32]${last}`;
+        })();
+
+  return `
+$code = @"
+using System;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+public static class FastArpNative {
+  [DllImport("iphlpapi.dll", ExactSpelling=true)]
+  public static extern int SendARP(uint destIp, uint srcIp, byte[] macAddr, ref uint phyAddrLen);
+  public static void Run(uint startU, uint endU, int workers) {
+    long total = (long)endU - (long)startU + 1;
+    object lk = new object();
+    int checkedCount = 0;
+    int foundCount = 0;
+    long lastTick = Environment.TickCount;
+    Console.WriteLine("{\\"type\\":\\"start\\",\\"total\\":" + total + ",\\"max_workers\\":" + workers + ",\\"engine\\":\\"dotnet_sendarp\\"}");
+    Console.Out.Flush();
+    var opts = new ParallelOptions { MaxDegreeOfParallelism = workers };
+    Parallel.For(0L, total, opts, i => {
+      uint addr = (uint)(startU + i);
+      byte[] b = BitConverter.GetBytes(addr);
+      Array.Reverse(b);
+      string ipStr = new IPAddress(b).ToString();
+      uint netOrder = BitConverter.ToUInt32(b, 0);
+      byte[] mac = new byte[8];
+      uint len = 6;
+      string macStr = null;
+      try {
+        int res = SendARP(netOrder, 0, mac, ref len);
+        if (res == 0 && len == 6) {
+          bool allZero = true, allFf = true;
+          for (int k = 0; k < 6; k++) {
+            if (mac[k] != 0) allZero = false;
+            if (mac[k] != 255) allFf = false;
+          }
+          if (!allZero && !allFf && (mac[0] & 1) == 0) {
+            macStr = string.Format("{0:X2}:{1:X2}:{2:X2}:{3:X2}:{4:X2}:{5:X2}", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+          }
+        }
+      } catch {}
+      lock (lk) {
+        checkedCount++;
+        if (macStr != null) {
+          foundCount++;
+          Console.WriteLine("{\\"type\\":\\"device\\",\\"ip\\":\\"" + ipStr + "\\",\\"mac\\":\\"" + macStr + "\\"}");
+          Console.Out.Flush();
+        }
+        long now = Environment.TickCount;
+        if (checkedCount == total || checkedCount % 16 == 0 || (now - lastTick) >= 250) {
+          lastTick = now;
+          Console.WriteLine("{\\"type\\":\\"progress\\",\\"checked\\":" + checkedCount + ",\\"total\\":" + total + ",\\"found\\":" + foundCount + "}");
+          Console.Out.Flush();
+        }
+      }
+    });
+    Console.WriteLine("{\\"type\\":\\"done\\",\\"checked\\":" + checkedCount + ",\\"total\\":" + total + ",\\"found\\":" + foundCount + ",\\"interrupted\\":false}");
+    Console.Out.Flush();
+  }
+}
+"@
+Add-Type -TypeDefinition $code -Language CSharp
+${targetExpr}
+[FastArpNative]::Run($startU, $endU, ${maxWorkers})
+`.trim();
+}
+
+function runNativeNdjsonScanner(params: {
+  modo: ArpScanMode;
+  subnet: string;
+  ipInicial: string | null;
+  ipFinal: string | null;
+  maxWorkers: number;
+  signal: AbortSignal;
+  onRawDevice: (ip: string, mac: string) => void;
+  onProgress: (checked: number, total: number) => void;
+}): Promise<{ ok: boolean; checked: number; total: number; engine: string }> {
+  return new Promise((resolve) => {
+    const pyScript = findFastScannerPythonScript();
+    const runChild = (cmd: string, args: string[], engineName: string, onFailFallback?: () => void) => {
+      let settled = false;
+      let sawValidEvent = false;
+      let lastChecked = 0;
+      let lastTotal = 0;
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (activeScannerChild === child) activeScannerChild = null;
+        params.signal.removeEventListener('abort', onAbort);
+        resolve({ ok, checked: lastChecked, total: lastTotal, engine: engineName });
+      };
+
+      let child: ChildProcess;
+      try {
+        child = spawn(cmd, args, {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch {
+        if (onFailFallback) {
+          onFailFallback();
+          return;
+        }
+        finish(false);
+        return;
+      }
+
+      activeScannerChild = child;
+
+      const onAbort = () => {
+        killActiveScannerChild();
+      };
+      if (params.signal.aborted) {
+        onAbort();
+      } else {
+        params.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      if (child.stdout) {
+        const rl = readline.createInterface({ input: child.stdout });
+        rl.on('line', (line) => {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('{')) return;
+          try {
+            const evt = JSON.parse(trimmed) as {
+              type?: string;
+              ip?: string;
+              mac?: string;
+              checked?: number;
+              total?: number;
+            };
+            if (evt.type === 'start') {
+              sawValidEvent = true;
+              lastTotal = Number(evt.total ?? 0);
+            } else if (evt.type === 'device' && evt.ip && evt.mac) {
+              sawValidEvent = true;
+              params.onRawDevice(evt.ip, evt.mac);
+            } else if (evt.type === 'progress') {
+              sawValidEvent = true;
+              lastChecked = Number(evt.checked ?? lastChecked);
+              lastTotal = Number(evt.total ?? lastTotal);
+              params.onProgress(lastChecked, lastTotal);
+            } else if (evt.type === 'done') {
+              sawValidEvent = true;
+              lastChecked = Number(evt.checked ?? lastChecked);
+              lastTotal = Number(evt.total ?? lastTotal);
+              params.onProgress(lastChecked, lastTotal);
+            }
+          } catch {
+            // ignora linhas não JSON
+          }
+        });
+      }
+
+      child.on('error', () => {
+        if (!sawValidEvent && onFailFallback) {
+          if (activeScannerChild === child) activeScannerChild = null;
+          params.signal.removeEventListener('abort', onAbort);
+          onFailFallback();
+          return;
+        }
+        finish(sawValidEvent);
+      });
+
+      child.on('close', (code) => {
+        if (!sawValidEvent && code !== 0 && !params.signal.aborted && onFailFallback) {
+          if (activeScannerChild === child) activeScannerChild = null;
+          params.signal.removeEventListener('abort', onAbort);
+          onFailFallback();
+          return;
+        }
+        finish(sawValidEvent || params.signal.aborted);
+      });
+    };
+
+    const runDotNetFallback = () => {
+      if (process.platform !== 'win32') {
+        resolve({ ok: false, checked: 0, total: 0, engine: 'none' });
+        return;
+      }
+      const psScript = buildPowerShellSendArpScript(
+        params.modo,
+        params.subnet,
+        params.ipInicial,
+        params.ipFinal,
+        params.maxWorkers,
+      );
+      runChild(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        'dotnet_sendarp',
+      );
+    };
+
+    if (pyScript) {
+      const pyArgs = [
+        pyScript,
+        '--mode',
+        params.modo,
+        '--workers',
+        String(params.maxWorkers),
+      ];
+      if (params.modo === 'faixa') {
+        pyArgs.push('--ip-start', params.ipInicial ?? '', '--ip-end', params.ipFinal ?? '');
+      } else {
+        pyArgs.push('--subnet', params.subnet);
+      }
+      const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
+      runChild(pyCmd, pyArgs, 'python_sendarp', runDotNetFallback);
+    } else {
+      runDotNetFallback();
+    }
+  });
+}
+
+async function reconcileSingleEntry(
+  entry: RawArpEntry,
+  nowIso: string,
+  collectBanners: boolean,
+  aborted: boolean,
+): Promise<DiscoveredDevice> {
+  // Fase rápida: resolução OUI local em memória (sem chamadas externas bloqueantes)
+  const fabricante = await resolveVendorFromMac(entry.mac_address, false);
+  let fingerprint: DeviceFingerprint = entry.is_local_host
+    ? {
+        hostname: os.hostname(),
+        modelo: `${os.type()} ${os.arch()}`,
+        firmware: `${os.platform()} ${os.release()}`,
+      }
+    : { hostname: null, modelo: null, firmware: null };
+
+  if (collectBanners && !aborted && !entry.is_local_host) {
+    fingerprint = await probeDeviceFingerprint(entry.ip_address, false);
+  }
+
+  const existingRow = db
+    .prepare('SELECT * FROM inventory_assets WHERE mac_address = ?')
+    .get(entry.mac_address) as RawInventoryRow | undefined;
+
+  const suggestedAssetType = suggestAssetType({
+    ipAddress: entry.ip_address,
+    fabricante,
+    modelo: fingerprint.modelo,
+    hostname: fingerprint.hostname,
+  });
+
+  const suggestedName =
+    fingerprint.hostname ||
+    (entry.is_local_host ? os.hostname() : null) ||
+    `${fabricante.split(/[\s/]/)[0]}-${entry.ip_address.split('.').pop()}`;
+
+  if (existingRow) {
+    const ipChanged = existingRow.ip_address !== entry.ip_address;
+    const previousIp = ipChanged ? existingRow.ip_address : null;
+
+    const nextVendor =
+      (!existingRow.fabricante || existingRow.fabricante === 'Fabricante Desconhecido') &&
+      fabricante !== 'Fabricante Desconhecido'
+        ? fabricante
+        : existingRow.fabricante;
+    const nextModel = existingRow.modelo || fingerprint.modelo || '';
+    const nextFirmware = existingRow.firmware ?? fingerprint.firmware ?? null;
+
+    db.prepare(
+      `UPDATE inventory_assets
+       SET ip_address = ?,
+           fabricante = ?,
+           modelo = ?,
+           firmware = ?,
+           ultima_verificacao = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      entry.ip_address,
+      nextVendor,
+      nextModel,
+      nextFirmware,
+      nowIso,
+      nowIso,
+      existingRow.id,
+    );
+
+    if (ipChanged && existingRow.network_asset_id) {
+      db.prepare('UPDATE network_assets SET ip_address = ? WHERE id = ?').run(
+        entry.ip_address,
+        existingRow.network_asset_id,
+      );
+    }
+
+    if (ipChanged) {
+      recordAuditLog({
+        context: { usuario_nome: 'sistema (ARP Scan)' },
+        entidade: 'Ativo',
+        entidade_id: existingRow.id,
+        acao: 'UPDATE',
+        dados_anteriores: {
+          nome: existingRow.nome,
+          ip_address: existingRow.ip_address,
+          mac_address: existingRow.mac_address,
+        },
+        dados_novos: {
+          nome: existingRow.nome,
+          ip_address: entry.ip_address,
+          mac_address: existingRow.mac_address,
+          motivo: 'Conciliação automática de IP via DHCP (ARP Scan)',
+        },
+      });
+    }
+
+    const updatedRow = db
+      .prepare(
+        `SELECT inv.*,
+                na.status AS monitoring_status,
+                na.last_ping_ms AS last_ping_ms,
+                g.nome AS grupo_nome,
+                g.cor AS grupo_cor,
+                g.icone AS grupo_icone
+         FROM inventory_assets inv
+         LEFT JOIN network_assets na ON na.id = inv.network_asset_id
+         LEFT JOIN grupos_ativos g ON g.id = inv.grupo_id
+         WHERE inv.id = ?`,
+      )
+      .get(existingRow.id) as RawInventoryRow;
+
+    return {
+      ip_address: entry.ip_address,
+      mac_address: entry.mac_address,
+      fabricante: nextVendor,
+      hostname: fingerprint.hostname,
+      modelo: nextModel || null,
+      firmware: nextFirmware,
+      suggested_name: updatedRow.nome,
+      suggested_asset_type: updatedRow.asset_type,
+      sync_status: ipChanged ? 'ip_atualizado' : 'cadastrado',
+      previous_ip: previousIp,
+      inventory_asset_id: updatedRow.id,
+      inventory_asset: mapInventoryRow(updatedRow),
+      is_local_host: Boolean(entry.is_local_host),
+      discovered_at: nowIso,
+    };
+  }
+
+  return {
+    ip_address: entry.ip_address,
+    mac_address: entry.mac_address,
+    fabricante,
+    hostname: fingerprint.hostname,
+    modelo: fingerprint.modelo,
+    firmware: fingerprint.firmware,
+    suggested_name: suggestedName,
+    suggested_asset_type: suggestedAssetType,
+    sync_status: 'pendente',
+    previous_ip: null,
+    inventory_asset_id: null,
+    inventory_asset: null,
+    is_local_host: Boolean(entry.is_local_host),
+    discovered_at: nowIso,
+  };
+}
+
 export async function runArpDiscoveryScan(
   input?: string | ArpScanRequest,
+  callbacks?: ArpScanStreamCallbacks,
 ): Promise<ArpScanResult> {
   const startedAt = performance.now();
   const { defaultSubnet } = detectLocalSubnets();
 
   let modo: ArpScanMode = 'cidr';
   let subnet = '';
+  let extraMask: string | undefined;
   let ipInicial: string | null = null;
   let ipFinal: string | null = null;
+  let speedInput: string | undefined;
+  let workersInput: number | undefined;
+  let collectBanners = false;
 
   if (typeof input === 'string') {
     const trimmed = input.trim();
@@ -706,6 +1166,11 @@ export async function runArpDiscoveryScan(
       subnet = trimmed || defaultSubnet;
     }
   } else if (input && typeof input === 'object') {
+    speedInput = input.velocidade;
+    workersInput = input.max_workers;
+    collectBanners = Boolean(input.coletar_banners);
+    extraMask = typeof input.mascara === 'string' && input.mascara.trim() ? input.mascara.trim() : undefined;
+
     const rawRangeStr =
       typeof input.faixa === 'string' && input.faixa.trim()
         ? input.faixa.trim()
@@ -745,8 +1210,12 @@ export async function runArpDiscoveryScan(
     subnet = defaultSubnet;
   }
 
+  const { velocidade, maxWorkers } = resolveScanSpeed(speedInput, workersInput);
+
   let cidrBounds: CidrBounds | null = null;
   let rangeBounds: { startInt: number; endInt: number; count: number } | null = null;
+  let totalTargets = 0;
+  let netmaskDisplay: string | null = null;
 
   if (modo === 'faixa') {
     const check = validateIpRange(ipInicial ?? '', ipFinal ?? '', MAX_ARP_RANGE_HOSTS);
@@ -754,14 +1223,18 @@ export async function runArpDiscoveryScan(
       throw new Error(check.error ?? 'Faixa de IPs inválida.');
     }
     rangeBounds = { startInt: check.startInt, endInt: check.endInt, count: check.count };
+    totalTargets = check.count;
     subnet = `Faixa ${ipInicial} - ${ipFinal}`;
   } else {
-    cidrBounds = getCidrBounds(subnet);
+    cidrBounds = getCidrBounds(subnet, extraMask);
     if (!cidrBounds) {
       throw new Error(
-        'Sub-rede CIDR inválida. Use um formato entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
+        'Sub-rede ou máscara inválida. Use CIDR entre /8 e /30 (ex.: 192.168.1.0/24, 10.81.0.0/20) ou máscara decimal completa (ex.: 10.81.0.0/255.255.240.0).',
       );
     }
+    subnet = cidrBounds.normalizedCidr;
+    netmaskDisplay = cidrBounds.netmask;
+    totalTargets = Math.min(cidrBounds.totalHosts, MAX_ARP_RANGE_HOSTS);
   }
 
   const matchesTarget = (ip: string): boolean => {
@@ -771,7 +1244,7 @@ export async function runArpDiscoveryScan(
     return isIpInCidr(ip, subnet);
   };
 
-  // Se houver uma varredura anterior ativa, encerra-a de forma limpa antes de iniciar uma nova
+  // Encerra qualquer varredura anterior antes de iniciar a nova
   if (activeScanController) {
     activeScanController.abort();
     killActivePingChildren();
@@ -781,99 +1254,103 @@ export async function runArpDiscoveryScan(
   activeScanController = controller;
   const { signal } = controller;
 
-  try {
-    const interfaces = os.networkInterfaces();
-    let sweepHosts: string[] = [];
-    let largeSubnetNote: string | undefined;
-    let totalTargets = 0;
+  const nowIso = new Date().toISOString();
+  const discoveredByMac = new Map<string, DiscoveredDevice>();
+  const pendingReconciles: Promise<void>[] = [];
+  let lastCheckedCount = 0;
 
-    if (modo === 'faixa' && rangeBounds && ipInicial && ipFinal) {
-      sweepHosts = expandIpRangeHosts(ipInicial, ipFinal, MAX_ARP_RANGE_HOSTS);
-      totalTargets = sweepHosts.length;
-      if (totalTargets > 1024) {
-        largeSubnetNote = `Faixa ampla com ${totalTargets.toLocaleString('pt-BR')} endereços IP (${ipInicial} até ${ipFinal}). Você pode clicar em "Parar Busca" a qualquer momento para exibir os dispositivos já encontrados.`;
-      }
-    } else if (cidrBounds) {
-      // Coleta IPs locais e já conhecidos (ARP atual + inventário + monitoramento) dentro da faixa CIDR
-      const localIpsInCidr: string[] = [];
-      for (const entries of Object.values(interfaces)) {
-        if (!entries) continue;
-        for (const info of entries) {
-          if (info.family === 'IPv4' && !info.internal && isIpInCidr(info.address, subnet)) {
-            localIpsInCidr.push(info.address);
-          }
-        }
-      }
-
-      const knownIpsSet = new Set<string>();
-      if (cidrBounds.totalHosts > 1024 && !signal.aborted) {
-        const initialArp = await readOsArpTable();
-        for (const entry of initialArp) {
-          if (isIpInCidr(entry.ip_address, subnet)) knownIpsSet.add(entry.ip_address);
-        }
-        try {
-          const invIps = db
-            .prepare('SELECT ip_address FROM inventory_assets')
-            .all() as Array<{ ip_address: string }>;
-          for (const row of invIps) {
-            if (isIpInCidr(row.ip_address, subnet)) knownIpsSet.add(row.ip_address);
-          }
-          const monIps = db
-            .prepare('SELECT ip_address FROM network_assets')
-            .all() as Array<{ ip_address: string }>;
-          for (const row of monIps) {
-            if (isIpInCidr(row.ip_address, subnet)) knownIpsSet.add(row.ip_address);
-          }
-        } catch {
-          // ignora se as tabelas ainda não tiverem registros
-        }
-      }
-
-      const sweepPlan = buildSweepTargetsForCidr(
-        subnet,
-        Array.from(knownIpsSet),
-        localIpsInCidr,
-        1024,
-      );
-      sweepHosts = sweepPlan.hosts;
-      totalTargets = sweepHosts.length;
-      if (sweepPlan.isLargeSubnet) {
-        largeSubnetNote = `Sub-rede ampla (/${cidrBounds.prefix}): varredura ativa direcionada em ${sweepPlan.targetedBlocks.join(', ')} (${sweepPlan.hosts.length} IPs) combinada com toda a tabela ARP do sistema dentro de ${subnet}.`;
-      }
-    }
-
-    const sweepConcurrency = sweepHosts.length > 300 ? 64 : 42;
-    const pingTimeoutMs = sweepHosts.length > 300 ? 200 : 300;
-
-    // 1. Varredura rápida paralela para popular a tabela ARP do sistema operacional (interrompível)
-    await runWithConcurrency(
-      sweepHosts,
-      sweepConcurrency,
-      (ip) => quickPingForArpPopulation(ip, pingTimeoutMs, signal),
-      signal,
+  const buildSnapshotResult = (interrupted: boolean, note?: string): ArpScanResult => {
+    const devices = Array.from(discoveredByMac.values()).sort(
+      (a, b) => ipToInt(a.ip_address) - ipToInt(b.ip_address),
     );
+    return {
+      subnet,
+      netmask: netmaskDisplay,
+      modo,
+      velocidade,
+      max_workers: maxWorkers,
+      ip_inicial: ipInicial,
+      ip_final: ipFinal,
+      total_targets: totalTargets,
+      scanned_at: nowIso,
+      duration_ms: Math.round(performance.now() - startedAt),
+      interrupted,
+      scan_note: note,
+      summary: {
+        total_found: devices.length,
+        pendentes: devices.filter((d) => d.sync_status === 'pendente').length,
+        cadastrados: devices.filter((d) => d.sync_status === 'cadastrado').length,
+        ips_atualizados: devices.filter((d) => d.sync_status === 'ip_atualizado').length,
+      },
+      devices,
+    };
+  };
 
-    // 2. Leitura da tabela ARP do SO (mesmo se interrompido, coleta todos os ativos já descobertos até o momento)
-    const arpEntries = await readOsArpTable();
-    const byMac = new Map<string, RawArpEntry>();
-
-    for (const entry of arpEntries) {
-      if (!matchesTarget(entry.ip_address)) continue;
-      if (modo === 'cidr' && cidrBounds) {
-        const entryInt = ipToInt(entry.ip_address);
-        if (entryInt === cidrBounds.network || entryInt === cidrBounds.broadcast) continue;
-      }
-      byMac.set(entry.mac_address, entry);
+  const enqueueDiscovered = (entry: RawArpEntry) => {
+    const normMac = normalizeMacAddress(entry.mac_address);
+    if (!normMac || !isUsableUnicastMac(normMac) || !isUsableUnicastIp(entry.ip_address)) return;
+    if (!matchesTarget(entry.ip_address)) return;
+    if (modo === 'cidr' && cidrBounds) {
+      const entryInt = ipToInt(entry.ip_address);
+      if (entryInt === cidrBounds.network || entryInt === cidrBounds.broadcast) return;
     }
+    if (discoveredByMac.has(normMac)) return;
 
-    // 3. Inclui a própria interface local se pertencer à sub-rede ou faixa varrida
+    // Reserva imediatamente para evitar duplicação concorrente
+    discoveredByMac.set(normMac, {
+      ip_address: entry.ip_address,
+      mac_address: normMac,
+      fabricante: 'Identificando...',
+      hostname: null,
+      modelo: null,
+      firmware: null,
+      suggested_name: entry.ip_address,
+      suggested_asset_type: 'servidor',
+      sync_status: 'pendente',
+      previous_ip: null,
+      inventory_asset_id: null,
+      inventory_asset: null,
+      is_local_host: Boolean(entry.is_local_host),
+      discovered_at: nowIso,
+    });
+
+    const job = reconcileSingleEntry(
+      { ...entry, mac_address: normMac },
+      nowIso,
+      collectBanners,
+      signal.aborted,
+    )
+      .then((dev) => {
+        discoveredByMac.set(normMac, dev);
+        lastScanResult = buildSnapshotResult(signal.aborted);
+        callbacks?.onDevice?.(dev);
+      })
+      .catch(() => {
+        // mantém entrada se erro transitório
+      });
+    pendingReconciles.push(job);
+  };
+
+  try {
+    callbacks?.onStart?.({
+      subnet,
+      netmask: netmaskDisplay,
+      modo,
+      total_targets: totalTargets,
+      velocidade,
+      max_workers: maxWorkers,
+      started_at: nowIso,
+    });
+
+    // 1. Inclui imediatamente a interface local caso pertença ao alvo
+    const interfaces = os.networkInterfaces();
     for (const entries of Object.values(interfaces)) {
       if (!entries) continue;
       for (const info of entries) {
         if (info.family === 'IPv4' && !info.internal && matchesTarget(info.address)) {
           const mac = normalizeMacAddress(info.mac);
           if (mac && isUsableUnicastMac(mac)) {
-            byMac.set(mac, {
+            enqueueDiscovered({
               ip_address: info.address,
               mac_address: mac,
               is_local_host: true,
@@ -883,182 +1360,83 @@ export async function runArpDiscoveryScan(
       }
     }
 
-    const rawDevices = Array.from(byMac.values()).sort(
-      (a, b) => ipToInt(a.ip_address) - ipToInt(b.ip_address),
-    );
-
-    const nowIso = new Date().toISOString();
-
-    // 4. Resolução OUI + Fingerprinting (se interrompido, pula sondagens lentas de rede e mantém OUI local rápido)
-    const enriched = await runWithConcurrency(rawDevices, 10, async (entry): Promise<DiscoveredDevice> => {
-      const wasAborted = signal.aborted;
-      const [fabricante, fingerprint] = wasAborted
-        ? [
-            await resolveVendorFromMac(entry.mac_address, false),
-            entry.is_local_host
-              ? {
-                  hostname: os.hostname(),
-                  modelo: `${os.type()} ${os.arch()}`,
-                  firmware: `${os.platform()} ${os.release()}`,
-                }
-              : { hostname: null, modelo: null, firmware: null },
-          ]
-        : await Promise.all([
-            resolveVendorFromMac(entry.mac_address, true),
-            probeDeviceFingerprint(entry.ip_address, Boolean(entry.is_local_host)),
-          ]);
-
-      const existingRow = db
-        .prepare('SELECT * FROM inventory_assets WHERE mac_address = ?')
-        .get(entry.mac_address) as RawInventoryRow | undefined;
-
-      const suggestedAssetType = suggestAssetType({
-        ipAddress: entry.ip_address,
-        fabricante,
-        modelo: fingerprint.modelo,
-        hostname: fingerprint.hostname,
-      });
-
-      const suggestedName =
-        fingerprint.hostname ||
-        (entry.is_local_host ? os.hostname() : null) ||
-        `${fabricante.split(/[\s/]/)[0]}-${entry.ip_address.split('.').pop()}`;
-
-      if (existingRow) {
-        const ipChanged = existingRow.ip_address !== entry.ip_address;
-        const previousIp = ipChanged ? existingRow.ip_address : null;
-
-        // Conciliação automática: atualiza IP (DHCP), ultima_verificacao e completa metadados vazios
-        const nextVendor =
-          (!existingRow.fabricante || existingRow.fabricante === 'Fabricante Desconhecido') &&
-          fabricante !== 'Fabricante Desconhecido'
-            ? fabricante
-            : existingRow.fabricante;
-        const nextModel = existingRow.modelo || fingerprint.modelo || '';
-        const nextFirmware = existingRow.firmware ?? fingerprint.firmware ?? null;
-
-        db.prepare(
-          `UPDATE inventory_assets
-           SET ip_address = ?,
-               fabricante = ?,
-               modelo = ?,
-               firmware = ?,
-               ultima_verificacao = ?,
-               updated_at = ?
-           WHERE id = ?`,
-        ).run(
-          entry.ip_address,
-          nextVendor,
-          nextModel,
-          nextFirmware,
-          nowIso,
-          nowIso,
-          existingRow.id,
-        );
-
-        // Se o IP mudou por DHCP e está integrado ao monitoramento contínuo, atualiza também em network_assets
-        if (ipChanged && existingRow.network_asset_id) {
-          db.prepare('UPDATE network_assets SET ip_address = ? WHERE id = ?').run(
-            entry.ip_address,
-            existingRow.network_asset_id,
-          );
-        }
-
-        if (ipChanged) {
-          recordAuditLog({
-            context: { usuario_nome: 'sistema (ARP Scan)' },
-            entidade: 'Ativo',
-            entidade_id: existingRow.id,
-            acao: 'UPDATE',
-            dados_anteriores: {
-              nome: existingRow.nome,
-              ip_address: existingRow.ip_address,
-              mac_address: existingRow.mac_address,
-            },
-            dados_novos: {
-              nome: existingRow.nome,
-              ip_address: entry.ip_address,
-              mac_address: existingRow.mac_address,
-              motivo: 'Conciliação automática de IP via DHCP (ARP Scan)',
-            },
-          });
-        }
-
-        const updatedRow = db
-          .prepare(
-            `SELECT inv.*,
-                    na.status AS monitoring_status,
-                    na.last_ping_ms AS last_ping_ms,
-                    g.nome AS grupo_nome,
-                    g.cor AS grupo_cor,
-                    g.icone AS grupo_icone
-             FROM inventory_assets inv
-             LEFT JOIN network_assets na ON na.id = inv.network_asset_id
-             LEFT JOIN grupos_ativos g ON g.id = inv.grupo_id
-             WHERE inv.id = ?`,
-          )
-          .get(existingRow.id) as RawInventoryRow;
-
-        return {
-          ip_address: entry.ip_address,
-          mac_address: entry.mac_address,
-          fabricante: nextVendor,
-          hostname: fingerprint.hostname,
-          modelo: nextModel || null,
-          firmware: nextFirmware,
-          suggested_name: updatedRow.nome,
-          suggested_asset_type: updatedRow.asset_type,
-          sync_status: ipChanged ? 'ip_atualizado' : 'cadastrado',
-          previous_ip: previousIp,
-          inventory_asset_id: updatedRow.id,
-          inventory_asset: mapInventoryRow(updatedRow),
-          is_local_host: Boolean(entry.is_local_host),
-          discovered_at: nowIso,
-        };
-      }
-
-      return {
-        ip_address: entry.ip_address,
-        mac_address: entry.mac_address,
-        fabricante,
-        hostname: fingerprint.hostname,
-        modelo: fingerprint.modelo,
-        firmware: fingerprint.firmware,
-        suggested_name: suggestedName,
-        suggested_asset_type: suggestedAssetType,
-        sync_status: 'pendente',
-        previous_ip: null,
-        inventory_asset_id: null,
-        inventory_asset: null,
-        is_local_host: Boolean(entry.is_local_host),
-        discovered_at: nowIso,
-      };
+    // 2. Executa motor nativo de alta velocidade (Win32 SendARP via Python ctypes ou .NET P/Invoke)
+    const nativeRes = await runNativeNdjsonScanner({
+      modo,
+      subnet,
+      ipInicial,
+      ipFinal,
+      maxWorkers,
+      signal,
+      onRawDevice: (ip, mac) => {
+        enqueueDiscovered({ ip_address: ip, mac_address: mac });
+      },
+      onProgress: (checked, total) => {
+        lastCheckedCount = checked;
+        const safeTotal = total > 0 ? total : totalTargets;
+        const pct = safeTotal > 0 ? Math.min(100, Math.round((checked / safeTotal) * 100)) : 0;
+        callbacks?.onProgress?.({
+          verificados: checked,
+          total: safeTotal,
+          encontrados: discoveredByMac.size,
+          percentual: pct,
+          velocidade,
+          max_workers: maxWorkers,
+          subnet,
+          netmask: netmaskDisplay,
+        });
+      },
     });
 
+    // 3. Fallback legado (somente se nem Python nem .NET SendARP puderam executar)
+    if (!nativeRes.ok && !signal.aborted) {
+      const hosts =
+        modo === 'faixa' && ipInicial && ipFinal
+          ? expandIpRangeHosts(ipInicial, ipFinal, MAX_ARP_RANGE_HOSTS)
+          : expandCidrHosts(subnet, Math.min(totalTargets, 4096));
+      let checkedFallback = 0;
+      await runWithConcurrency(
+        hosts,
+        Math.min(maxWorkers, 64),
+        async (ip) => {
+          await quickPingForArpPopulation(ip, 220, signal);
+          checkedFallback += 1;
+          if (checkedFallback % 16 === 0 || checkedFallback === hosts.length) {
+            const pct = hosts.length > 0 ? Math.min(100, Math.round((checkedFallback / hosts.length) * 100)) : 0;
+            callbacks?.onProgress?.({
+              verificados: checkedFallback,
+              total: hosts.length,
+              encontrados: discoveredByMac.size,
+              percentual: pct,
+              velocidade,
+              max_workers: maxWorkers,
+              subnet,
+              netmask: netmaskDisplay,
+            });
+          }
+        },
+        signal,
+      );
+      const arpEntries = await readOsArpTable();
+      for (const entry of arpEntries) {
+        enqueueDiscovered(entry);
+      }
+      lastCheckedCount = checkedFallback;
+    }
+
+    // Aguarda conciliação final de todos os dispositivos descobertos
+    await Promise.all(pendingReconciles);
+
     const interrupted = signal.aborted;
+    const largeNote =
+      !interrupted && modo === 'cidr' && cidrBounds && cidrBounds.totalHosts > MAX_ARP_RANGE_HOSTS
+        ? `Sub-rede /${cidrBounds.prefix} (${prefixToNetmask(cidrBounds.prefix)}) limitada com segurança aos primeiros ${MAX_ARP_RANGE_HOSTS.toLocaleString('pt-BR')} hosts.`
+        : undefined;
     const scanNote = interrupted
-      ? `Varredura interrompida pelo usuário. Exibindo ${enriched.length} dispositivo(s) encontrados até o momento da pausa.`
-      : largeSubnetNote;
+      ? `Varredura interrompida pelo usuário (${lastCheckedCount.toLocaleString('pt-BR')}/${totalTargets.toLocaleString('pt-BR')} IPs verificados). Exibindo ${discoveredByMac.size} dispositivo(s) encontrados.`
+      : largeNote;
 
-    const result: ArpScanResult = {
-      subnet,
-      modo,
-      ip_inicial: ipInicial,
-      ip_final: ipFinal,
-      total_targets: totalTargets,
-      scanned_at: nowIso,
-      duration_ms: Math.round(performance.now() - startedAt),
-      interrupted,
-      scan_note: scanNote,
-      summary: {
-        total_found: enriched.length,
-        pendentes: enriched.filter((d) => d.sync_status === 'pendente').length,
-        cadastrados: enriched.filter((d) => d.sync_status === 'cadastrado').length,
-        ips_atualizados: enriched.filter((d) => d.sync_status === 'ip_atualizado').length,
-      },
-      devices: enriched,
-    };
-
+    const result = buildSnapshotResult(interrupted, scanNote);
     lastScanResult = result;
     return result;
   } finally {

@@ -39,7 +39,7 @@ interface AssetsViewProps {
   groups: AssetGroup[];
   onRefresh: () => Promise<void>;
   onNavigateSection?: (section: AppSection) => void;
-  createSignal: number;
+  createSignal?: number;
 }
 
 interface AssetFormState {
@@ -89,7 +89,7 @@ export function AssetsView({
   groups,
   onRefresh,
   onNavigateSection,
-  createSignal,
+  createSignal = 0,
 }: AssetsViewProps) {
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<string>('todos');
@@ -312,6 +312,26 @@ export function AssetsView({
         </div>
       )}
 
+      {!modalOpen && error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="Fechar erro"
+            onClick={() => setError(null)}
+            className="text-red-700 hover:text-red-900 cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* Abas da Seção Ativos (padrão: Cadastro de Ativo de Rede) */}
       {onNavigateSection && (
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit">
@@ -447,19 +467,35 @@ export function AssetsView({
         {filtered.length === 0 ? (
           <div className="p-10 text-center">
             <Server className="w-8 h-8 text-slate-400 mx-auto" aria-hidden="true" />
-            <h2 className="mt-3 font-display text-base font-semibold text-slate-900">
-              Nenhum ativo de rede cadastrado
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Cadastre servidores, switches ou periféricos e defina o tipo de alerta em caso de falha.
-            </p>
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="mt-4 min-h-[40px] px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-medium hover:bg-sky-700 cursor-pointer"
-            >
-              Cadastrar Primeiro Ativo
-            </button>
+            {assets.length === 0 ? (
+              <>
+                <h2 className="mt-3 font-display text-base font-semibold text-slate-900">
+                  Nenhum ativo de rede cadastrado
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Use o botão <strong>+ Novo Ativo</strong> acima para cadastrar servidores, switches ou periféricos.
+                </p>
+              </>
+            ) : (
+              <>
+                <h2 className="mt-3 font-display text-base font-semibold text-slate-900">
+                  Nenhum ativo corresponde aos filtros selecionados
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Ajuste a busca ou selecione <strong>Todos os Grupos</strong> para visualizar os {assets.length} ativos cadastrados.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setGroupFilter('todos');
+                  }}
+                  className="mt-4 min-h-[38px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                >
+                  Limpar Filtros
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <>

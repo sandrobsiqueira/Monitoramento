@@ -453,13 +453,106 @@ export function validateScanFavoriteInput(payload: ScanFavoriteRangePayload): st
   return null;
 }
 
+export interface ParsedSubnetInfo {
+  networkIp: string;
+  prefix: number;
+  netmask: string;
+  cidr: string;
+  networkInt: number;
+  broadcastInt: number;
+  totalHosts: number;
+  inputIp: string;
+}
+
+export function prefixToNetmask(prefix: number): string {
+  const safe = Math.max(0, Math.min(32, Math.floor(prefix)));
+  const mask = safe === 0 ? 0 : (0xffffffff << (32 - safe)) >>> 0;
+  return intToIpv4(mask);
+}
+
+/**
+ * Converte uma máscara decimal IPv4 contígua (ex.: 255.255.240.0) em prefixo CIDR (ex.: 20).
+ * Retorna null se a máscara não for contígua ou estiver fora do intervalo /8 a /30.
+ */
+export function netmaskToPrefixStrict(mask: string): number | null {
+  const trimmed = (mask ?? '').trim();
+  if (!isValidIpv4(trimmed)) return null;
+  const num = ipv4ToInt(trimmed);
+  let prefix = 0;
+  let seenZero = false;
+  for (let i = 31; i >= 0; i -= 1) {
+    const bit = (num >>> i) & 1;
+    if (bit === 1) {
+      if (seenZero) return null; // máscara não contígua (ex.: 255.0.255.0)
+      prefix += 1;
+    } else {
+      seenZero = true;
+    }
+  }
+  if (prefix < 8 || prefix > 30) return null;
+  return prefix;
+}
+
+/**
+ * Parser inteligente de sub-rede que aceita:
+ * - CIDR: "192.168.1.0/24", "10.81.0.0/20", "10.81.18.5/20" (normaliza para rede)
+ * - IP + Máscara decimal com barra: "192.168.1.0/255.255.255.0", "10.81.0.0/255.255.240.0"
+ * - IP e Máscara separados: ("10.81.0.0", "/20"), ("10.81.0.0", "20"), ("10.81.0.0", "255.255.240.0")
+ */
+export function parseSubnetInput(
+  rawNetwork: string,
+  rawMask?: string | null,
+): ParsedSubnetInfo | null {
+  const netInput = (rawNetwork ?? '').trim();
+  const maskInput = (rawMask ?? '').trim();
+  if (!netInput) return null;
+
+  let ipPart = netInput;
+  let maskPart = maskInput;
+
+  if (netInput.includes('/')) {
+    const parts = netInput.split('/');
+    if (parts.length !== 2) return null;
+    ipPart = parts[0].trim();
+    maskPart = parts[1].trim();
+  }
+
+  if (!isValidIpv4(ipPart) || !maskPart) return null;
+
+  let prefix: number | null = null;
+  const cleanedMask = maskPart.startsWith('/') ? maskPart.slice(1).trim() : maskPart;
+
+  if (/^\d{1,2}$/.test(cleanedMask)) {
+    const n = Number(cleanedMask);
+    if (Number.isInteger(n) && n >= 8 && n <= 30) {
+      prefix = n;
+    }
+  } else {
+    prefix = netmaskToPrefixStrict(cleanedMask);
+  }
+
+  if (prefix === null) return null;
+
+  const maskInt = (0xffffffff << (32 - prefix)) >>> 0;
+  const networkInt = (ipv4ToInt(ipPart) & maskInt) >>> 0;
+  const broadcastInt = (networkInt | (~maskInt >>> 0)) >>> 0;
+  const totalHosts = Math.max(0, broadcastInt - networkInt - 1);
+  const networkIp = intToIpv4(networkInt);
+
+  return {
+    networkIp,
+    prefix,
+    netmask: intToIpv4(maskInt),
+    cidr: `${networkIp}/${prefix}`,
+    networkInt,
+    broadcastInt,
+    totalHosts,
+    inputIp: ipPart,
+  };
+}
+
 export function isValidCidrSubnet(value: string): boolean {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(value.trim());
-  if (!match) return false;
-  const octets = match.slice(1, 5).map(Number);
-  const prefix = Number(match[5]);
-  if (!octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
-  return Number.isInteger(prefix) && prefix >= 8 && prefix <= 30;
+  return parseSubnetInput(value) !== null;
 }
 
 export function validateInventoryInput(payload: {

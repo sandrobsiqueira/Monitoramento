@@ -7,6 +7,7 @@ import {
   Eraser,
   FileSpreadsheet,
   FileText,
+  Gauge,
   HardDrive,
   Loader2,
   Pencil,
@@ -24,10 +25,14 @@ import {
 } from 'lucide-react';
 import type {
   ArpScanMode,
+  ArpScanProgressEvent,
+  ArpScanRequest,
   ArpScanResult,
+  ArpScanSpeed,
   AssetGroup,
   AssetType,
   DiscoveredDevice,
+  DiscoverySyncStatus,
   InventoryAsset,
   InventoryAssetPayload,
   LocalSubnetOption,
@@ -50,10 +55,12 @@ import { PaginationBar } from './PaginationBar';
 import {
   assetTypeLabel,
   canManageAssets,
+  ipv4ToInt,
   isValidCidrSubnet,
   isValidIpv4,
   monitoringModeToAssetType,
   parseIpRangeNotation,
+  parseSubnetInput,
   resolveMonitoringMode,
   statusLabel,
   validateInventoryInput,
@@ -120,12 +127,42 @@ export function DiscoveryInventoryView({
   const [subnetInput, setSubnetInput] = useState(() => {
     try {
       const saved = window.localStorage.getItem('netpulse_arp_subnet');
-      if (saved && isValidCidrSubnet(saved)) return saved;
+      if (saved) {
+        const parsed = parseSubnetInput(saved);
+        if (parsed) return parsed.networkIp;
+      }
     } catch {
       // ignora indisponibilidade de localStorage
     }
     return '';
   });
+  const [maskInput, setMaskInput] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('netpulse_arp_subnet');
+      if (saved) {
+        const parsed = parseSubnetInput(saved);
+        if (parsed) return `/${parsed.prefix}`;
+      }
+    } catch {
+      // ignora
+    }
+    return '/24';
+  });
+  const [scanSpeed, setScanSpeed] = useState<ArpScanSpeed>(() => {
+    try {
+      const saved = window.localStorage.getItem('netpulse_arp_speed');
+      if (saved === 'leve' || saved === 'normal' || saved === 'turbo') return saved;
+    } catch {
+      // ignora
+    }
+    return 'normal';
+  });
+  const [collectBanners, setCollectBanners] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ArpScanProgressEvent | null>(null);
+
+  // Filtro ao vivo dos resultados da Varredura ARP (funciona durante e após o streaming)
+  const [scanSearch, setScanSearch] = useState('');
+  const [scanStatusFilter, setScanStatusFilter] = useState<'todos' | DiscoverySyncStatus>('todos');
   const [ipStartInput, setIpStartInput] = useState(() => {
     try {
       const saved = window.localStorage.getItem('netpulse_arp_range_start');
@@ -224,7 +261,14 @@ export function DiscoveryInventoryView({
       setSubnets(subRes.subnets);
       if (!subnetInitializedRef.current) {
         subnetInitializedRef.current = true;
-        setSubnetInput(subRes.defaultSubnet || '192.168.1.0/24');
+        const parsedDefault = parseSubnetInput(subRes.defaultSubnet || '192.168.1.0/24');
+        if (parsedDefault) {
+          setSubnetInput(parsedDefault.networkIp);
+          setMaskInput(`/${parsedDefault.prefix}`);
+        } else {
+          setSubnetInput('192.168.1.0');
+          setMaskInput('/24');
+        }
       }
       setInventory(invRes.assets);
       setGroups(groupsRes.groups);
@@ -320,15 +364,36 @@ export function DiscoveryInventoryView({
     });
   }, [inventory, search, groupFilter, vendorFilter, locationFilter, monitoringFilter]);
 
+  // Filtro ao vivo sobre os dispositivos descobertos (não interrompe nem descarta itens em streaming)
+  const filteredDiscoveredDevices = useMemo(() => {
+    const q = scanSearch.trim().toLowerCase();
+    return liveDiscoveredDevices.filter((dev) => {
+      if (scanStatusFilter !== 'todos' && dev.sync_status !== scanStatusFilter) return false;
+      if (!q) return true;
+      return (
+        dev.ip_address.toLowerCase().includes(q) ||
+        dev.mac_address.toLowerCase().includes(q) ||
+        dev.fabricante.toLowerCase().includes(q) ||
+        (dev.hostname?.toLowerCase().includes(q) ?? false) ||
+        (dev.modelo?.toLowerCase().includes(q) ?? false) ||
+        (dev.inventory_asset?.nome.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [liveDiscoveredDevices, scanSearch, scanStatusFilter]);
+
   // Reset automático da paginação ao alterar filtros ou quantidade por página
+  useEffect(() => {
+    setScanPage(1);
+  }, [scanSearch, scanStatusFilter, scanPageSize]);
+
   useEffect(() => {
     setInvPage(1);
   }, [search, groupFilter, vendorFilter, locationFilter, monitoringFilter, invPageSize]);
 
   useEffect(() => {
-    const maxPages = Math.max(1, Math.ceil(liveDiscoveredDevices.length / scanPageSize));
+    const maxPages = Math.max(1, Math.ceil(filteredDiscoveredDevices.length / scanPageSize));
     if (scanPage > maxPages) setScanPage(maxPages);
-  }, [liveDiscoveredDevices.length, scanPageSize, scanPage]);
+  }, [filteredDiscoveredDevices.length, scanPageSize, scanPage]);
 
   useEffect(() => {
     const maxPages = Math.max(1, Math.ceil(filteredInventory.length / invPageSize));
@@ -337,22 +402,43 @@ export function DiscoveryInventoryView({
 
   const paginatedDiscoveredDevices = useMemo(() => {
     const start = (scanPage - 1) * scanPageSize;
-    return liveDiscoveredDevices.slice(start, start + scanPageSize);
-  }, [liveDiscoveredDevices, scanPage, scanPageSize]);
+    return filteredDiscoveredDevices.slice(start, start + scanPageSize);
+  }, [filteredDiscoveredDevices, scanPage, scanPageSize]);
 
   const paginatedInventory = useMemo(() => {
     const start = (invPage - 1) * invPageSize;
     return filteredInventory.slice(start, start + invPageSize);
   }, [filteredInventory, invPage, invPageSize]);
 
+  const parsedSubnet = useMemo(() => {
+    if (!subnetInput.trim()) return null;
+    return parseSubnetInput(subnetInput, maskInput);
+  }, [subnetInput, maskInput]);
+
   const ipRangeCheck = useMemo(() => {
     if (!ipStartInput.trim() && !ipEndInput.trim()) return null;
     return validateIpRange(ipStartInput, ipEndInput);
   }, [ipStartInput, ipEndInput]);
 
+  function updateScanSpeed(nextSpeed: ArpScanSpeed) {
+    setScanSpeed(nextSpeed);
+    try {
+      window.localStorage.setItem('netpulse_arp_speed', nextSpeed);
+    } catch {
+      // ignora
+    }
+  }
+
   function updateScanMode(nextMode: ArpScanMode) {
     setScanMode(nextMode);
     setSelectedFavoriteId(null);
+    if (nextMode === 'faixa' && !ipStartInput.trim() && parsedSubnet) {
+      const basePrefix = parsedSubnet.networkIp.split('.').slice(0, 3).join('.');
+      if (basePrefix) {
+        setIpStartInput(`${basePrefix}.1`);
+        setIpEndInput(`${basePrefix}.50`);
+      }
+    }
     try {
       window.localStorage.setItem('netpulse_arp_mode', nextMode);
     } catch {
@@ -360,14 +446,46 @@ export function DiscoveryInventoryView({
     }
   }
 
-  function updateSubnetValue(nextValue: string) {
+  function updateSubnetValue(nextValue: string, explicitMask?: string) {
     subnetInitializedRef.current = true;
-    setSubnetInput(nextValue);
+    const raw = nextValue;
+    let nextIp = raw;
+    let nextMask = explicitMask !== undefined ? explicitMask : maskInput;
+
+    // Se o usuário colou/digitou CIDR ou IP/Máscara (ex.: 10.81.0.0/20 ou 10.81.0.0/255.255.240.0), separa automaticamente
+    if (explicitMask === undefined && raw.includes('/')) {
+      const parts = raw.split('/');
+      if (parts.length === 2 && isValidIpv4(parts[0].trim())) {
+        const parsed = parseSubnetInput(raw);
+        if (parsed) {
+          nextIp = parts[0].trim();
+          nextMask = parts[1].trim().includes('.') ? parts[1].trim() : `/${parsed.prefix}`;
+        }
+      }
+    }
+
+    setSubnetInput(nextIp);
+    if (nextMask !== maskInput) {
+      setMaskInput(nextMask);
+    }
     setSelectedFavoriteId(null);
     try {
-      const trimmed = nextValue.trim();
-      if (isValidCidrSubnet(trimmed)) {
-        window.localStorage.setItem('netpulse_arp_subnet', trimmed);
+      const parsed = parseSubnetInput(nextIp, nextMask);
+      if (parsed) {
+        window.localStorage.setItem('netpulse_arp_subnet', parsed.cidr);
+      }
+    } catch {
+      // ignora
+    }
+  }
+
+  function updateMaskValue(nextMask: string) {
+    setMaskInput(nextMask);
+    setSelectedFavoriteId(null);
+    try {
+      const parsed = parseSubnetInput(subnetInput, nextMask);
+      if (parsed) {
+        window.localStorage.setItem('netpulse_arp_subnet', parsed.cidr);
       }
     } catch {
       // ignora
@@ -414,7 +532,13 @@ export function DiscoveryInventoryView({
     } else {
       setScanMode('cidr');
       subnetInitializedRef.current = true;
-      setSubnetInput(fav.cidr ?? '');
+      const parsed = parseSubnetInput(fav.cidr ?? '');
+      if (parsed) {
+        setSubnetInput(parsed.networkIp);
+        setMaskInput(`/${parsed.prefix}`);
+      } else {
+        setSubnetInput(fav.cidr ?? '');
+      }
       try {
         window.localStorage.setItem('netpulse_arp_mode', 'cidr');
         if (fav.cidr) window.localStorage.setItem('netpulse_arp_subnet', fav.cidr);
@@ -431,7 +555,7 @@ export function DiscoveryInventoryView({
     setFavoriteForm({
       nome: '',
       tipo: scanMode === 'faixa' ? 'FAIXA' : 'CIDR',
-      cidr: subnetInput.trim(),
+      cidr: parsedSubnet ? parsedSubnet.cidr : `${subnetInput.trim()}${maskInput.trim().startsWith('/') ? maskInput.trim() : `/${maskInput.trim()}`}`,
       ip_inicial: ipStartInput.trim(),
       ip_final: ipEndInput.trim(),
       descricao: '',
@@ -529,9 +653,7 @@ export function DiscoveryInventoryView({
   }
 
   async function handleRunScan() {
-    let scanRequest:
-      | { modo: 'cidr'; subnet: string }
-      | { modo: 'faixa'; ip_inicial: string; ip_final: string };
+    let scanRequest: ArpScanRequest;
 
     if (scanMode === 'faixa') {
       const startTrim = ipStartInput.trim();
@@ -553,7 +675,13 @@ export function DiscoveryInventoryView({
       } catch {
         // ignora
       }
-      scanRequest = { modo: 'faixa', ip_inicial: startTrim, ip_final: endTrim };
+      scanRequest = {
+        modo: 'faixa',
+        ip_inicial: startTrim,
+        ip_final: endTrim,
+        velocidade: scanSpeed,
+        coletar_banners: collectBanners,
+      };
     } else {
       const trimmedSubnet = subnetInput.trim();
       const rangeShorthand = parseIpRangeNotation(trimmedSubnet);
@@ -570,22 +698,31 @@ export function DiscoveryInventoryView({
           modo: 'faixa',
           ip_inicial: rangeShorthand.ip_inicial,
           ip_final: rangeShorthand.ip_final,
+          velocidade: scanSpeed,
+          coletar_banners: collectBanners,
         };
       } else {
-        if (!isValidCidrSubnet(trimmedSubnet)) {
+        const parsed = parseSubnetInput(trimmedSubnet, maskInput);
+        if (!parsed) {
           setFeedback({
             type: 'error',
-            text: 'Sub-rede CIDR inválida. Informe uma faixa entre /8 e /30 (ex.: 192.168.1.0/24, 10.0.0.0/16 ou 10.0.0.0/8).',
+            text: 'Sub-rede ou máscara inválida. Informe CIDR entre /8 e /30 (ex.: 192.168.1.0 e /24) ou máscara decimal completa (ex.: 255.255.240.0).',
           });
           return;
         }
         try {
           window.localStorage.setItem('netpulse_arp_mode', 'cidr');
-          window.localStorage.setItem('netpulse_arp_subnet', trimmedSubnet);
+          window.localStorage.setItem('netpulse_arp_subnet', parsed.cidr);
         } catch {
           // ignora
         }
-        scanRequest = { modo: 'cidr', subnet: trimmedSubnet };
+        scanRequest = {
+          modo: 'cidr',
+          subnet: parsed.cidr,
+          mascara: parsed.netmask,
+          velocidade: scanSpeed,
+          coletar_banners: collectBanners,
+        };
       }
     }
 
@@ -596,11 +733,91 @@ export function DiscoveryInventoryView({
     setStoppingScan(false);
     setFeedback(null);
     setScanPage(1);
+    setScanProgress(null);
+
+    const startedMs = performance.now();
+    const streamedMap = new Map<string, DiscoveredDevice>();
+    let metaSubnet =
+      scanRequest.modo === 'faixa'
+        ? `Faixa ${scanRequest.ip_inicial} - ${scanRequest.ip_final}`
+        : (scanRequest.subnet ?? '');
+    let metaNetmask: string | null = scanRequest.mascara ?? null;
+    let metaTotalTargets = 0;
+
+    // Inicializa tabela vazia pronta para receber dispositivos em streaming em tempo real
+    setScanResult({
+      subnet: metaSubnet,
+      netmask: metaNetmask,
+      modo: scanRequest.modo,
+      velocidade: scanSpeed,
+      max_workers: scanSpeed === 'leve' ? 32 : scanSpeed === 'turbo' ? 128 : 64,
+      ip_inicial: scanRequest.ip_inicial ?? null,
+      ip_final: scanRequest.ip_final ?? null,
+      total_targets: 0,
+      scanned_at: new Date().toISOString(),
+      duration_ms: 0,
+      interrupted: false,
+      summary: { total_found: 0, pendentes: 0, cadastrados: 0, ips_atualizados: 0 },
+      devices: [],
+    });
 
     try {
-      const result = await api.runArpScan(scanRequest, controller.signal);
+      const result = await api.streamArpScan(
+        scanRequest,
+        {
+          onStart: (info) => {
+            metaSubnet = info.subnet;
+            metaNetmask = info.netmask;
+            metaTotalTargets = info.total_targets;
+            setScanProgress({
+              verificados: 0,
+              total: info.total_targets,
+              encontrados: 0,
+              percentual: 0,
+              velocidade: info.velocidade,
+              max_workers: info.max_workers,
+              subnet: info.subnet,
+              netmask: info.netmask,
+            });
+          },
+          onDevice: (device) => {
+            streamedMap.set(device.mac_address.toUpperCase(), device);
+            const devices = Array.from(streamedMap.values()).sort(
+              (a, b) => ipv4ToInt(a.ip_address) - ipv4ToInt(b.ip_address),
+            );
+            setScanResult({
+              subnet: metaSubnet,
+              netmask: metaNetmask,
+              modo: scanRequest.modo,
+              velocidade: scanSpeed,
+              max_workers: scanSpeed === 'leve' ? 32 : scanSpeed === 'turbo' ? 128 : 64,
+              ip_inicial: scanRequest.ip_inicial ?? null,
+              ip_final: scanRequest.ip_final ?? null,
+              total_targets: metaTotalTargets,
+              scanned_at: new Date().toISOString(),
+              duration_ms: Math.round(performance.now() - startedMs),
+              interrupted: false,
+              summary: {
+                total_found: devices.length,
+                pendentes: devices.filter((d) => d.sync_status === 'pendente').length,
+                cadastrados: devices.filter((d) => d.sync_status === 'cadastrado').length,
+                ips_atualizados: devices.filter((d) => d.sync_status === 'ip_atualizado').length,
+              },
+              devices,
+            });
+          },
+          onProgress: (prog) => {
+            setScanProgress({
+              ...prog,
+              encontrados: Math.max(prog.encontrados, streamedMap.size),
+            });
+          },
+        },
+        controller.signal,
+      );
+
       setScanResult(result);
-      setScanPage(1);
+      setScanProgress(null);
       const invRes = await api.listInventory();
       setInventory(invRes.assets);
       await onMonitoringRefresh();
@@ -630,7 +847,6 @@ export function DiscoveryInventoryView({
           const lastRes = await api.getLastDiscoveryScan();
           if (lastRes.result) {
             setScanResult(lastRes.result);
-            setScanPage(1);
           }
           setFeedback({
             type: 'success',
@@ -656,6 +872,7 @@ export function DiscoveryInventoryView({
       }
       setScanning(false);
       setStoppingScan(false);
+      setScanProgress(null);
     }
   }
 
@@ -686,6 +903,9 @@ export function DiscoveryInventoryView({
   async function handleClearScanResults() {
     if (scanning) return;
     setScanResult(null);
+    setScanProgress(null);
+    setScanSearch('');
+    setScanStatusFilter('todos');
     setScanPage(1);
     setFeedback({
       type: 'success',
@@ -1081,97 +1301,180 @@ export function DiscoveryInventoryView({
       {/* TAB 1: VARREDURA ARP E DESCOBERTA */}
       {tab === 'scan' && (
         <div className="space-y-4">
-          <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
-              <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3">
-                <div className={scanMode === 'faixa' ? 'md:col-span-4' : 'md:col-span-6'}>
-                  <label htmlFor="subnet-preset" className="block text-xs font-medium text-slate-700">
-                    Interfaces de rede detectadas
-                  </label>
+          <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            {/* Cabeçalho Compacto: Seletor de Modo (Pills) + Velocidade + Interfaces */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-slate-100">
+              <div
+                role="tablist"
+                aria-label="Modo de varredura ARP"
+                className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200/80"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scanMode === 'cidr'}
+                  disabled={scanning}
+                  onClick={() => updateScanMode('cidr')}
+                  className={`min-h-[32px] px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                    scanMode === 'cidr'
+                      ? 'bg-white text-sky-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Sub-rede / Máscara
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scanMode === 'faixa'}
+                  disabled={scanning}
+                  onClick={() => updateScanMode('faixa')}
+                  className={`min-h-[32px] px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                    scanMode === 'faixa'
+                      ? 'bg-white text-sky-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Faixa de IPs
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Seletor de Velocidade (Threads) */}
+                <div
+                  title="Quantidade de threads paralelas na varredura ARP nativa (SendARP)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1"
+                >
+                  <Gauge className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                  <span className="text-[11px] font-medium text-slate-500 hidden sm:inline">Velocidade:</span>
                   <select
-                    id="subnet-preset"
-                    value={
-                      scanMode === 'faixa'
-                        ? '__range__'
-                        : subnets.some((s) => s.cidr === subnetInput.trim())
-                          ? subnetInput.trim()
-                          : '__custom__'
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === '__range__') {
-                        updateScanMode('faixa');
-                        if (!ipStartInput.trim() && subnetInput.includes('/')) {
-                          const basePrefix = subnetInput.trim().split('/')[0].split('.').slice(0, 3).join('.');
-                          if (basePrefix) {
-                            setIpStartInput(`${basePrefix}.1`);
-                            setIpEndInput(`${basePrefix}.50`);
-                          }
-                        }
-                        window.setTimeout(() => {
-                          ipStartInputRef.current?.focus();
-                          ipStartInputRef.current?.select();
-                        }, 30);
-                      } else if (val === '__custom__') {
-                        updateScanMode('cidr');
-                        window.setTimeout(() => {
-                          subnetInputRef.current?.focus();
-                          subnetInputRef.current?.select();
-                        }, 30);
-                      } else {
-                        updateScanMode('cidr');
-                        updateSubnetValue(val);
-                      }
-                    }}
-                    className="mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+                    aria-label="Velocidade da varredura ARP (threads)"
+                    disabled={scanning}
+                    value={scanSpeed}
+                    onChange={(e) => updateScanSpeed(e.target.value as ArpScanSpeed)}
+                    className="bg-transparent border-0 text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer disabled:opacity-50"
                   >
-                    {subnets.map((s) => (
-                      <option key={s.cidr} value={s.cidr}>
-                        {s.cidr} — {s.interface_name} ({s.ip_address})
-                      </option>
-                    ))}
-                    <option value="__custom__">Sub-rede personalizada...</option>
-                    <option value="__range__">Faixa específica de IPs (Início - Fim)</option>
+                    <option value="leve">Leve (32)</option>
+                    <option value="normal">Normal (64)</option>
+                    <option value="turbo">Turbo (128)</option>
                   </select>
                 </div>
 
+                {/* Dropdown compacto de Interfaces Detectadas */}
+                {subnets.length > 0 && (
+                  <select
+                    id="subnet-preset"
+                    aria-label="Preencher com interface de rede detectada"
+                    disabled={scanning}
+                    value={
+                      scanMode === 'cidr' && parsedSubnet && subnets.some((s) => s.cidr === parsedSubnet.cidr)
+                        ? parsedSubnet.cidr
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      updateScanMode('cidr');
+                      const p = parseSubnetInput(val);
+                      if (p) {
+                        updateSubnetValue(p.networkIp, `/${p.prefix}`);
+                      } else {
+                        updateSubnetValue(val);
+                      }
+                    }}
+                    className="min-h-[32px] max-w-[240px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 focus:border-sky-600 focus:outline-none disabled:opacity-50"
+                  >
+                    <option value="">Interfaces detectadas...</option>
+                    {subnets.map((s) => (
+                      <option key={s.cidr} value={s.cidr}>
+                        {s.cidr} — {s.interface_name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {favorites.length > 0 && canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => setManageFavoritesOpen(true)}
+                    title="Gerenciar faixas favoritas"
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Favoritos ({favorites.length})</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Linha Única de Campos + Botões de Ação */}
+            <div className="flex flex-col gap-2.5 lg:flex-row lg:items-end lg:justify-between">
+              <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                 {scanMode === 'cidr' ? (
-                  <div className="md:col-span-6">
-                    <label htmlFor="subnet-cidr" className="block text-xs font-medium text-slate-700">
-                      Sub-rede CIDR para Varredura ARP (/8 a /30)
-                    </label>
-                    <input
-                      ref={subnetInputRef}
-                      id="subnet-cidr"
-                      type="text"
-                      value={subnetInput}
-                      onChange={(e) => updateSubnetValue(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && canEdit && !scanning) {
-                          e.preventDefault();
-                          void handleRunScan();
-                        }
-                      }}
-                      placeholder="192.168.1.0/24 ou 10.0.0.0/16"
-                      className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
-                        subnetInput.trim() &&
-                        !isValidCidrSubnet(subnetInput) &&
-                        !parseIpRangeNotation(subnetInput)
-                          ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
-                          : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
-                      }`}
-                    />
-                  </div>
+                  <>
+                    <div className="sm:col-span-7">
+                      <label htmlFor="subnet-cidr" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Rede / IP
+                      </label>
+                      <input
+                        ref={subnetInputRef}
+                        id="subnet-cidr"
+                        type="text"
+                        disabled={scanning}
+                        value={subnetInput}
+                        onChange={(e) => updateSubnetValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && canEdit && !scanning) {
+                            e.preventDefault();
+                            void handleRunScan();
+                          }
+                        }}
+                        placeholder="Ex: 192.168.1.0 ou 10.81.0.0/20"
+                        title="Informe o IP da rede (ex.: 192.168.1.0) ou cole CIDR completo (ex.: 10.81.0.0/20 ou 10.81.0.0/255.255.240.0)"
+                        className={`w-full min-h-[38px] px-3 py-1.5 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 disabled:opacity-60 ${
+                          subnetInput.trim() && !parsedSubnet && !parseIpRangeNotation(subnetInput)
+                            ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                            : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
+                        }`}
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label htmlFor="subnet-mask" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Máscara (/8 a /30 ou decimal)
+                      </label>
+                      <input
+                        id="subnet-mask"
+                        type="text"
+                        disabled={scanning}
+                        value={maskInput}
+                        onChange={(e) => updateMaskValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && canEdit && !scanning) {
+                            e.preventDefault();
+                            void handleRunScan();
+                          }
+                        }}
+                        placeholder="Ex: /24 ou 255.255.240.0"
+                        title="Aceita prefixo CIDR (/8 a /30) ou máscara decimal completa (ex.: 255.255.255.0 ou 255.255.240.0)"
+                        className={`w-full min-h-[38px] px-3 py-1.5 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 disabled:opacity-60 ${
+                          subnetInput.trim() && !parsedSubnet && !parseIpRangeNotation(subnetInput)
+                            ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                            : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
+                        }`}
+                      />
+                    </div>
+                  </>
                 ) : (
                   <>
-                    <div className="md:col-span-4">
-                      <label htmlFor="scan-ip-start" className="block text-xs font-medium text-slate-700">
+                    <div className="sm:col-span-6">
+                      <label htmlFor="scan-ip-start" className="block text-[11px] font-semibold text-slate-600 mb-1">
                         IP Inicial
                       </label>
                       <input
                         ref={ipStartInputRef}
                         id="scan-ip-start"
                         type="text"
+                        disabled={scanning}
                         value={ipStartInput}
                         onChange={(e) => updateIpStartValue(e.target.value)}
                         onKeyDown={(e) => {
@@ -1180,21 +1483,22 @@ export function DiscoveryInventoryView({
                             void handleRunScan();
                           }
                         }}
-                        placeholder="192.168.1.10"
-                        className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
+                        placeholder="Ex: 192.168.1.1"
+                        className={`w-full min-h-[38px] px-3 py-1.5 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 disabled:opacity-60 ${
                           ipStartInput.trim() && !isValidIpv4(ipStartInput)
                             ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                             : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
                         }`}
                       />
                     </div>
-                    <div className="md:col-span-4">
-                      <label htmlFor="scan-ip-end" className="block text-xs font-medium text-slate-700">
+                    <div className="sm:col-span-6">
+                      <label htmlFor="scan-ip-end" className="block text-[11px] font-semibold text-slate-600 mb-1">
                         IP Final
                       </label>
                       <input
                         id="scan-ip-end"
                         type="text"
+                        disabled={scanning}
                         value={ipEndInput}
                         onChange={(e) => updateIpEndValue(e.target.value)}
                         onKeyDown={(e) => {
@@ -1203,8 +1507,8 @@ export function DiscoveryInventoryView({
                             void handleRunScan();
                           }
                         }}
-                        placeholder="192.168.1.50"
-                        className={`mt-1 w-full min-h-[40px] px-3 py-2 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 ${
+                        placeholder="Ex: 192.168.1.50"
+                        className={`w-full min-h-[38px] px-3 py-1.5 rounded-lg border font-mono text-sm focus:outline-none focus:ring-2 disabled:opacity-60 ${
                           ipEndInput.trim() && (!isValidIpv4(ipEndInput) || (ipRangeCheck && !ipRangeCheck.valid))
                             ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                             : 'border-slate-300 focus:border-sky-600 focus:ring-sky-600/20'
@@ -1220,206 +1524,305 @@ export function DiscoveryInventoryView({
                   <button
                     type="button"
                     disabled={scanning}
-                    onClick={openSaveFavoriteModal}
-                    title="Salvar sub-rede ou faixa atual nos Favoritos"
-                    className="min-h-[40px] px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                  >
-                    <Star className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Salvar Favorito</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={scanning}
                     onClick={() => void handleRunScan()}
-                    className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700 disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                    className="min-h-[38px] px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
-                    <Radar className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
-                    <span>{scanning ? 'Varrendo rede ARP...' : 'Iniciar Varredura ARP'}</span>
+                    <Radar className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{scanning ? 'Varrendo...' : 'Iniciar'}</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={!scanning || stoppingScan}
                     onClick={() => void handleStopScan()}
-                    className="min-h-[40px] px-4 py-2 rounded-lg border border-red-300 bg-red-50 text-red-700 text-sm font-semibold hover:bg-red-600 hover:text-white hover:border-red-600 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-red-50 disabled:hover:text-red-700 disabled:hover:border-red-300 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-red-300 bg-red-50 text-red-700 text-xs font-semibold hover:bg-red-600 hover:text-white hover:border-red-600 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-red-50 disabled:hover:text-red-700 disabled:hover:border-red-300 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                    <span>{stoppingScan ? 'Parando...' : 'Parar Busca'}</span>
+                    <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                    <span>{stoppingScan ? 'Parando...' : 'Parar'}</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={scanning || (!scanResult && liveDiscoveredDevices.length === 0)}
                     onClick={() => void handleClearScanResults()}
-                    className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <Eraser className="w-4 h-4" aria-hidden="true" />
-                    <span>Limpar Tela</span>
+                    <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Limpar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={openSaveFavoriteModal}
+                    title="Salvar sub-rede ou faixa atual nos Favoritos"
+                    aria-label="Salvar Favorito"
+                    className="min-h-[38px] w-[38px] rounded-lg border border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <Star className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Contador dinâmico de hosts quando estiver em modo Faixa específica */}
-            {scanMode === 'faixa' && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {ipRangeCheck === null ? (
-                  <span className="text-slate-500">
-                    Informe o <strong>IP Inicial</strong> e o <strong>IP Final</strong> para calcular a quantidade de endereços da faixa.
-                  </span>
-                ) : ipRangeCheck.valid ? (
-                  <span className="inline-flex items-center gap-1.5 font-medium text-sky-700 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      {ipRangeCheck.count.toLocaleString('pt-BR')}{' '}
-                      {ipRangeCheck.count === 1
-                        ? 'endereço IP será verificado'
-                        : 'endereços IP serão verificados'}
-                    </span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{ipRangeCheck.error}</span>
-                  </span>
-                )}
+            {/* Chips Compactos de Favoritos (renderizados apenas quando houver favoritos salvos) */}
+            {favorites.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <Star className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                {favorites.map((fav) => {
+                  const isSelected = selectedFavoriteId === fav.id;
+                  const rangeSummary =
+                    fav.tipo === 'CIDR'
+                      ? fav.cidr
+                      : `${fav.ip_inicial} - ${fav.ip_final}`;
+                  return (
+                    <div
+                      key={fav.id}
+                      className={`inline-flex items-center rounded-md border text-[11px] transition-colors ${
+                        isSelected
+                          ? 'border-sky-500 bg-sky-50 text-sky-900 ring-1 ring-sky-500/20'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={scanning}
+                        onClick={() => handleSelectFavorite(fav)}
+                        title={fav.descricao ? `${fav.nome} (${rangeSummary}) — ${fav.descricao}` : `${fav.nome} (${rangeSummary})`}
+                        className="px-2 py-1 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <span className="font-semibold">{fav.nome}</span>
+                        <span className="font-mono opacity-75">({rangeSummary})</span>
+                      </button>
+                      {canEdit && (
+                        <div className="inline-flex items-center border-l border-slate-200/80 px-0.5">
+                          <button
+                            type="button"
+                            title={`Editar ${fav.nome}`}
+                            aria-label={`Editar favorito ${fav.nome}`}
+                            onClick={() => openEditFavoriteModal(fav)}
+                            className="w-5 h-5 inline-flex items-center justify-center rounded text-slate-400 hover:text-sky-700 cursor-pointer"
+                          >
+                            <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            title={`Excluir ${fav.nome}`}
+                            aria-label={`Excluir favorito ${fav.nome}`}
+                            onClick={() => setConfirmDeleteFavorite(fav)}
+                            className="w-5 h-5 inline-flex items-center justify-center rounded text-slate-400 hover:text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
-            {/* Barra de Faixas Favoritas (Seleção em 1 clique) */}
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5 shrink-0">
-                <Star className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
-                <span>Faixas Favoritas:</span>
-              </span>
-
-              {favorites.length === 0 ? (
-                <span className="text-xs text-slate-400">
-                  Nenhuma faixa salva ainda. Use <strong>Salvar Favorito</strong> para selecionar sub-redes e VLANs em 1 clique.
-                </span>
+            {/* Barra de Status / Progresso Fina em Tempo Real + Opção de Banners */}
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              {scanning ? (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-sky-800 font-mono tabular-nums inline-flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" aria-hidden="true" />
+                      {scanProgress ? (
+                        <>
+                          Verificando: {scanProgress.verificados.toLocaleString('pt-BR')} /{' '}
+                          {scanProgress.total.toLocaleString('pt-BR')} IPs ({scanProgress.percentual}%) •{' '}
+                          <strong>{liveDiscoveredDevices.length}</strong> ativos encontrados • Modo{' '}
+                          {scanProgress.velocidade === 'turbo'
+                            ? `Turbo (${scanProgress.max_workers})`
+                            : scanProgress.velocidade === 'leve'
+                              ? `Leve (${scanProgress.max_workers})`
+                              : `Normal (${scanProgress.max_workers})`}
+                        </>
+                      ) : (
+                        <>Iniciando motor ARP nativo ({scanSpeed === 'turbo' ? '128' : scanSpeed === 'leve' ? '32' : '64'} threads)...</>
+                      )}
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Resultados preenchidos ao vivo abaixo
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-sky-600 transition-all duration-200"
+                      style={{ width: `${Math.max(3, scanProgress?.percentual ?? 5)}%` }}
+                    />
+                  </div>
+                </div>
               ) : (
-                <>
-                  {favorites.map((fav) => {
-                    const isSelected = selectedFavoriteId === fav.id;
-                    const rangeSummary =
-                      fav.tipo === 'CIDR'
-                        ? fav.cidr
-                        : `${fav.ip_inicial} - ${fav.ip_final}`;
-                    return (
-                      <div
-                        key={fav.id}
-                        className={`inline-flex items-center rounded-lg border text-xs transition-colors ${
-                          isSelected
-                            ? 'border-sky-500 bg-sky-50 text-sky-900 ring-1 ring-sky-500/25'
-                            : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-sky-300 hover:bg-sky-50/50'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleSelectFavorite(fav)}
-                          title={
-                            fav.descricao
-                              ? `${fav.nome} (${rangeSummary}) — ${fav.descricao}`
-                              : `Selecionar ${fav.nome} (${rangeSummary})`
-                          }
-                          className="min-h-[32px] px-2.5 py-1 inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Star
-                            className={`w-3 h-3 shrink-0 ${
-                              isSelected ? 'text-amber-500 fill-amber-400' : 'text-amber-500'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span className="font-semibold">{fav.nome}</span>
-                          <span className="font-mono text-[11px] opacity-80">({rangeSummary})</span>
-                        </button>
-                        {canEdit && (
-                          <div className="inline-flex items-center border-l border-slate-200/80 px-1 gap-0.5">
-                            <button
-                              type="button"
-                              title={`Editar favorito ${fav.nome}`}
-                              aria-label={`Editar favorito ${fav.nome}`}
-                              onClick={() => openEditFavoriteModal(fav)}
-                              className="w-6 h-6 inline-flex items-center justify-center rounded text-slate-500 hover:text-sky-700 hover:bg-sky-100/70 cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              title={`Excluir favorito ${fav.nome}`}
-                              aria-label={`Excluir favorito ${fav.nome}`}
-                              onClick={() => setConfirmDeleteFavorite(fav)}
-                              className="w-6 h-6 inline-flex items-center justify-center rounded text-slate-500 hover:text-red-700 hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {scanMode === 'cidr' ? (
+                      parsedSubnet ? (
+                        <span className="font-mono text-slate-600">
+                          <strong className="text-slate-900">{parsedSubnet.cidr}</strong> ({parsedSubnet.netmask}) •{' '}
+                          {parsedSubnet.totalHosts.toLocaleString('pt-BR')} hosts
+                        </span>
+                      ) : subnetInput.trim() ? (
+                        <span className="text-red-600 font-medium inline-flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          Sub-rede ou máscara inválida (use /8 a /30 ou máscara decimal ex.: 255.255.240.0).
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Informe a rede e a máscara para iniciar a busca.</span>
+                      )
+                    ) : ipRangeCheck === null ? (
+                      <span className="text-slate-400">Informe IP Inicial e IP Final para calcular a faixa.</span>
+                    ) : ipRangeCheck.valid ? (
+                      <span className="font-mono text-slate-600">
+                        <strong className="text-slate-900">
+                          {ipStartInput.trim()} – {ipEndInput.trim()}
+                        </strong>{' '}
+                        • {ipRangeCheck.count.toLocaleString('pt-BR')}{' '}
+                        {ipRangeCheck.count === 1 ? 'host' : 'hosts'}
+                      </span>
+                    ) : (
+                      <span className="text-red-600 font-medium inline-flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        {ipRangeCheck.error}
+                      </span>
+                    )}
+                  </div>
 
                   {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => setManageFavoritesOpen(true)}
-                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer ml-auto"
+                    <label
+                      title="Opcional: sonda SNMP/HTTP/SSH após detectar cada IP. Deixe desmarcado para máxima velocidade."
+                      className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none"
                     >
-                      <Settings2 className="w-3 h-3" aria-hidden="true" />
-                      <span>Gerenciar Favoritos</span>
-                    </button>
+                      <input
+                        type="checkbox"
+                        checked={collectBanners}
+                        onChange={(e) => setCollectBanners(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                      />
+                      <span>Coletar banners/SNMP durante a busca</span>
+                    </label>
                   )}
-                </>
+                </div>
+              )}
+
+              {scanResult?.scan_note && !scanning && (
+                <p className="text-xs text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-3 py-1.5">
+                  {scanResult.scan_note}
+                </p>
               )}
             </div>
-
-            <p className="text-xs text-slate-500">
-              A varredura aceita qualquer faixa CIDR entre <strong>/8 e /30</strong> ou uma <strong>Faixa específica de IPs (Início - Fim)</strong>, dispara consultas rápidas na rede, lê a tabela ARP real do sistema, identifica o <strong>Fabricante (OUI)</strong> pelo MAC Address, tenta coletar <strong>Modelo/Firmware</strong> (SNMP, HTTP e SSH) e concilia automaticamente mudanças de IP via DHCP.
-            </p>
-            {scanResult?.scan_note && (
-              <p className="text-xs text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
-                {scanResult.scan_note}
-              </p>
-            )}
           </section>
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-slate-700">
-                Dispositivos Descobertos na Rede Local
-              </p>
-              {scanResult && (
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {scanResult.modo === 'faixa' || scanResult.subnet.startsWith('Faixa ')
-                    ? scanResult.subnet
-                    : `Sub-rede ${scanResult.subnet}`}{' '}
-                  · {new Date(scanResult.scanned_at).toLocaleTimeString('pt-BR')} ·{' '}
-                  {(scanResult.duration_ms / 1000).toFixed(1)}s
-                </p>
+            {/* Cabeçalho da Tabela + Filtro Rápido em Tempo Real */}
+            <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Dispositivos Descobertos na Rede Local
+                  </p>
+                  {scanning && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+                      Ao vivo
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-mono tabular-nums">
+                  {liveDiscoveredDevices.length > 0 && (
+                    <span>
+                      Exibindo <strong className="text-slate-800">{filteredDiscoveredDevices.length}</strong> de{' '}
+                      <strong className="text-slate-800">{liveDiscoveredDevices.length}</strong> encontrados
+                    </span>
+                  )}
+                  {scanResult && !scanning && (
+                    <span>
+                      {scanResult.modo === 'faixa' || scanResult.subnet.startsWith('Faixa ')
+                        ? scanResult.subnet
+                        : scanResult.subnet}{' '}
+                      · {(scanResult.duration_ms / 1000).toFixed(1)}s
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {(liveDiscoveredDevices.length > 0 || scanning) && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="relative flex-1 max-w-md">
+                    <Search
+                      className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={scanSearch}
+                      onChange={(e) => setScanSearch(e.target.value)}
+                      placeholder="Filtrar por IP, MAC ou Fabricante..."
+                      className="w-full min-h-[34px] pl-8 pr-3 py-1 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 focus:border-sky-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: 'todos', label: 'Todos' },
+                        { id: 'pendente', label: 'Pendentes de Cadastro' },
+                        { id: 'cadastrado', label: 'Já no Inventário' },
+                        { id: 'ip_atualizado', label: 'IP Atualizado (DHCP)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setScanStatusFilter(opt.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                          scanStatusFilter === opt.id
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
 
-            {scanning ? (
-              <div className="p-10 text-center space-y-2">
-                <Radar className="w-8 h-8 text-sky-600 mx-auto animate-spin" aria-hidden="true" />
-                <p className="text-sm font-medium text-slate-900">
-                  {scanMode === 'faixa'
-                    ? `Varrendo faixa ${ipStartInput.trim()} - ${ipEndInput.trim()}...`
-                    : `Varrendo sub-rede ${subnetInput}...`}
+            {liveDiscoveredDevices.length === 0 ? (
+              scanning ? (
+                <div className="p-8 text-center space-y-2">
+                  <Radar className="w-7 h-7 text-sky-600 mx-auto animate-spin" aria-hidden="true" />
+                  <p className="text-sm font-medium text-slate-900">
+                    Aguardando primeiros dispositivos responderem via ARP...
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Os equipamentos aparecerão automaticamente nesta tabela conforme forem detectados.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-8 text-center space-y-2">
+                  <Wifi className="w-7 h-7 text-slate-400 mx-auto" aria-hidden="true" />
+                  <p className="text-sm font-semibold text-slate-900">
+                    Nenhuma varredura ARP executada ainda
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Configure a sub-rede/máscara ou faixa de IPs acima e clique em <strong>Iniciar</strong>.
+                  </p>
+                </div>
+              )
+            ) : filteredDiscoveredDevices.length === 0 ? (
+              <div className="p-8 text-center space-y-1.5">
+                <Search className="w-6 h-6 text-slate-400 mx-auto" aria-hidden="true" />
+                <p className="text-sm font-semibold text-slate-800">
+                  Nenhum dispositivo corresponde ao filtro atual
                 </p>
                 <p className="text-xs text-slate-500">
-                  Descobrindo IPs ativos, lendo tabela ARP, consultando fabricantes (OUI) e banners SNMP/HTTP/SSH.
-                </p>
-              </div>
-            ) : liveDiscoveredDevices.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <Wifi className="w-8 h-8 text-slate-400 mx-auto" aria-hidden="true" />
-                <p className="text-sm font-semibold text-slate-900">
-                  Nenhuma varredura ARP executada ainda
-                </p>
-                <p className="text-xs text-slate-500">
-                  Clique em <strong>Iniciar Varredura ARP</strong> acima para descobrir todos os equipamentos conectados na sua rede local.
+                  {scanning
+                    ? 'A varredura continua em andamento em segundo plano.'
+                    : 'Limpe o campo de busca ou troque o filtro de situação.'}
                 </p>
               </div>
             ) : (
@@ -1594,7 +1997,7 @@ export function DiscoveryInventoryView({
                 </div>
 
                 <PaginationBar
-                  totalItems={liveDiscoveredDevices.length}
+                  totalItems={filteredDiscoveredDevices.length}
                   currentPage={scanPage}
                   pageSize={scanPageSize}
                   onPageChange={setScanPage}

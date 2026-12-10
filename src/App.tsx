@@ -38,7 +38,6 @@ export default function App() {
   const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
 
   // Trigger counters to open create modals from the contextual top bar button
-  const [assetCreateSignal, setAssetCreateSignal] = useState(0);
   const [inventoryCreateSignal, setInventoryCreateSignal] = useState(0);
   const [groupCreateSignal, setGroupCreateSignal] = useState(0);
   const [userCreateSignal, setUserCreateSignal] = useState(0);
@@ -157,21 +156,7 @@ export default function App() {
       : null;
 
   let primaryAction: React.ReactNode = null;
-  if (section === 'monitoring' && canManageAssets(user.role)) {
-    primaryAction = (
-      <button
-        type="button"
-        onClick={() => {
-          setSection('assets');
-          setAssetCreateSignal((n) => n + 1);
-        }}
-        className="min-h-[38px] px-3.5 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-      >
-        <Plus className="w-4 h-4" aria-hidden="true" />
-        <span>Novo Ativo</span>
-      </button>
-    );
-  } else if (section === 'inventory' && canManageAssets(user.role)) {
+  if (section === 'inventory' && canManageAssets(user.role)) {
     primaryAction = (
       <button
         type="button"
@@ -191,17 +176,6 @@ export default function App() {
       >
         <Plus className="w-4 h-4" aria-hidden="true" />
         <span>Novo Grupo</span>
-      </button>
-    );
-  } else if (section === 'assets' && canManageAssets(user.role)) {
-    primaryAction = (
-      <button
-        type="button"
-        onClick={() => setAssetCreateSignal((n) => n + 1)}
-        className="min-h-[38px] px-3.5 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-      >
-        <Plus className="w-4 h-4" aria-hidden="true" />
-        <span>Novo Ativo</span>
       </button>
     );
   } else if (section === 'users' && canManageUsers(user.role)) {
@@ -294,7 +268,6 @@ export default function App() {
             await fetchGroups();
           }}
           onNavigateSection={handleSelectSection}
-          createSignal={assetCreateSignal}
         />
       )}
 

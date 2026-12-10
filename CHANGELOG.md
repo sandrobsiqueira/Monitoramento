@@ -2,6 +2,25 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9] - 2026-12-10
+
+### Adicionado
+- **Motor Nativo Win32 `SendARP` com Controle de Velocidade (Threads):**
+  - Novo scanner nativo de alta performance (`scripts/arp_fast_scanner.py` via `ctypes.windll.iphlpapi.SendARP` + `ThreadPoolExecutor` com fallback `.NET P/Invoke SendARP` no Windows e fallback POSIX em Linux), sem dependência de Nmap ou Npcap.
+  - Suporte a 3 perfis de concorrência (`leve: 32`, `normal: 64`, `turbo: 128` threads) com cancelamento instantâneo via `threading.Event` e desacoplamento da coleta de banners/SNMP (agora opcional via checkbox desmarcado por padrão).
+- **Streaming em Tempo Real via SSE (`POST /api/discovery/scan/stream`):**
+  - Novo endpoint `text/event-stream` com keepalive periódico (`15s`) que envia cada ativo descoberto imediatamente (`device`) e atualizações de progresso (`progress`), populando a tabela e a paginação (`1, 2, 3...`) ao vivo sem aguardar o fim da varredura.
+- **Parser Inteligente de Sub-rede (CIDR `/8`–`/30` + Máscara Decimal + Faixa de IPs):**
+  - Suporte unificado no backend e frontend (`parseSubnetInput` / `ipaddress.IPv4Network(..., strict=False)`) aceitando CIDR (`/8` a `/30`), máscara decimal completa (`192.168.1.0/255.255.255.0`, `10.81.0.0/255.255.240.0` ou campo separado de máscara) e Faixa de IPs.
+- **Redesign Compacto da Descoberta ARP & Filtro Instantâneo ao Vivo:**
+  - Controle segmentado em pills (`Sub-rede / Máscara` | `Faixa de IPs`), seletor compacto de velocidade (`Leve`/`Normal`/`Turbo`), dropdown compacto de interfaces, linha única de campos e ações (`Iniciar`, `Parar`, `Limpar`, `Salvar Favorito`), barra fina de progresso em tempo real e barra de filtro instantâneo durante o scan por IP/MAC/Fabricante e situação (`Todos`, `Pendentes`, `Cadastrados`, `DHCP`).
+
+### Melhorado / Corrigido
+- **SSE em POST Express (`server.ts`):** corrigido encerramento prematuro do stream (`"Conexão de varredura encerrada antes do resultado final."`) substituindo `req.on('close')` por `res.on('close')` com `res.writableEnded`, `setTimeout(0)` e keepalive.
+- **Limpeza Visual em Monitoramento e Cadastro de Ativos:** removidos os botões `+ Novo Ativo` redundantes do cabeçalho superior (`src/App.tsx`), mantendo apenas o botão `+ Novo Ativo` alinhado à barra de filtros em **Cadastro de Ativo de Rede** (`src/components/AssetsView.tsx`), além de banner de erro dispensável para exclusões e estado diferenciado para filtros sem resultado.
+- **Proteção contra Re-seed Automático (`src/server/db.ts`):** adicionado marcador `initial_assets_seeded` na tabela `schema_migrations` para garantir que ativos de demonstração não sejam recriados após limpeza manual do banco de rede.
+- **Empacotamento do Instalador (`scripts/build-installer.mjs`):** incluído `scripts/arp_fast_scanner.py` no pacote distribuído de `NetPulse-Local-Setup-1.1.9.exe`.
+
 ## [1.1.8] - 2026-12-09
 
 ### Adicionado

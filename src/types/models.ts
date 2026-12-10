@@ -419,6 +419,8 @@ export interface LocalSubnetOption {
 
 export type ArpScanMode = 'cidr' | 'faixa';
 
+export type ArpScanSpeed = 'leve' | 'normal' | 'turbo';
+
 export type ScanFavoriteType = 'CIDR' | 'FAIXA';
 
 export interface ScanFavoriteRange {
@@ -447,14 +449,32 @@ export interface ArpScanRequest {
   subnet?: string;
   cidr?: string;
   subrede?: string;
+  mascara?: string;
   ip_inicial?: string;
   ip_final?: string;
   faixa?: string;
+  velocidade?: ArpScanSpeed;
+  max_workers?: number;
+  coletar_banners?: boolean;
+}
+
+export interface ArpScanProgressEvent {
+  verificados: number;
+  total: number;
+  encontrados: number;
+  percentual: number;
+  velocidade: ArpScanSpeed;
+  max_workers: number;
+  subnet?: string;
+  netmask?: string | null;
 }
 
 export interface ArpScanResult {
   subnet: string;
+  netmask?: string | null;
   modo?: ArpScanMode;
+  velocidade?: ArpScanSpeed;
+  max_workers?: number;
   ip_inicial?: string | null;
   ip_final?: string | null;
   total_targets?: number;

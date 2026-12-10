@@ -2,6 +2,7 @@ import type {
   AgentConfigResponse,
   AgentServerConfigUpdatePayload,
   AgentTestConnectionResponse,
+  ArpScanProgressEvent,
   ArpScanRequest,
   ArpScanResult,
   AssetFailureLogListResponse,
@@ -10,6 +11,7 @@ import type {
   AuditLogListResponse,
   AuthSessionResponse,
   AuthStatusResponse,
+  DiscoveredDevice,
   EmailOutboxItem,
   IncidentLog,
   InventoryAsset,
@@ -439,6 +441,121 @@ export const api = {
       body: JSON.stringify(payload),
       signal,
     });
+  },
+
+  async streamArpScan(
+    input: ArpScanRequest,
+    handlers: {
+      onStart?: (info: {
+        subnet: string;
+        netmask: string | null;
+        modo: 'cidr' | 'faixa';
+        total_targets: number;
+        velocidade: 'leve' | 'normal' | 'turbo';
+        max_workers: number;
+        started_at: string;
+      }) => void;
+      onDevice?: (device: DiscoveredDevice) => void;
+      onProgress?: (progress: ArpScanProgressEvent) => void;
+    },
+    signal?: AbortSignal,
+  ): Promise<ArpScanResult> {
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    });
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+
+    const res = await fetch('/api/discovery/scan/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(input),
+      signal,
+    });
+
+    if (!res.ok) {
+      let msg = `Erro HTTP ${res.status}`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data.error) msg = data.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+
+    if (!res.body) {
+      throw new Error('Streaming SSE indisponível no navegador.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let finalResult: ArpScanResult | null = null;
+    let streamError: string | null = null;
+
+    const dispatchBlock = (block: string) => {
+      const lines = block.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+      if (eventName === 'start') {
+        handlers.onStart?.(parsed as Parameters<NonNullable<typeof handlers.onStart>>[0]);
+      } else if (eventName === 'device') {
+        handlers.onDevice?.(parsed as DiscoveredDevice);
+      } else if (eventName === 'progress') {
+        handlers.onProgress?.(parsed as ArpScanProgressEvent);
+      } else if (eventName === 'done') {
+        finalResult = parsed as ArpScanResult;
+      } else if (eventName === 'error') {
+        const errObj = parsed as { error?: string };
+        streamError = errObj.error || 'Erro durante a varredura ARP.';
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx !== -1) {
+          const block = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (block.trim()) dispatchBlock(block);
+          sepIdx = buffer.indexOf('\n\n');
+        }
+      }
+      if (buffer.trim()) {
+        dispatchBlock(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+    if (!finalResult) {
+      throw new Error('Conexão de varredura encerrada antes do resultado final.');
+    }
+    return finalResult;
   },
 
   listScanFavorites(): Promise<{ favorites: ScanFavoriteRange[] }> {

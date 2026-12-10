@@ -364,8 +364,25 @@ function seedDefaultGroupsIfEmpty(): void {
 }
 
 function seedInitialAssetsIfEmpty(): void {
+  // Evita recriar ativos fictícios caso o banco de rede tenha sido limpo intencionalmente
+  const alreadySeeded = db
+    .prepare("SELECT 1 FROM schema_migrations WHERE version = 'initial_assets_seeded'")
+    .get();
+  if (alreadySeeded) return;
+
   const row = db.prepare('SELECT COUNT(*) as count FROM network_assets').get() as { count: number };
-  if (row.count > 0) return;
+  if (row.count > 0) {
+    db.prepare(
+      `INSERT OR IGNORE INTO schema_migrations (version, description, applied_at)
+       VALUES ('initial_assets_seeded', 'Carga inicial de ativos já aplicada anteriormente', ?)`,
+    ).run(new Date().toISOString());
+    return;
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO schema_migrations (version, description, applied_at)
+     VALUES ('initial_assets_seeded', 'Carga inicial de ativos de demonstração aplicada', ?)`,
+  ).run(new Date().toISOString());
 
   const nowIso = new Date().toISOString();
   const insertAsset = db.prepare(`

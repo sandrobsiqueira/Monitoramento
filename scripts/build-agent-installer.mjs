@@ -5,7 +5,7 @@ import { ensureLibreHardwareMonitorBundled } from './prepare-lhm.mjs';
 
 const rootDir = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const version = pkg.version || '1.1.8';
+const version = pkg.version || '1.1.9';
 const winVersion = `${version.split('-')[0]}.0`;
 
 const cscPath = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';

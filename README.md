@@ -1,16 +1,49 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.8`  
+**Versão Atual:** `v1.1.9`  
 **Autor:** Sandro B. Siqueira
 
-O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, descoberta ARP, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — agora distribuído em dois aplicativos Windows auto-contidos:
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, descoberta ARP ultrarrápida com streaming ao vivo, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.8.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, descoberta ARP, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.8.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, descoberta ARP nativa `SendARP` com SSE, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.8`
+## Novidades da Versão `1.1.9`
+
+### 1. Motor de Varredura ARP Ultrarrápido (`Win32 SendARP` + SSE em Tempo Real)
+- **API Nativa `SendARP` (`iphlpapi.dll`):** novo motor embutido (`scripts/arp_fast_scanner.py` via `ctypes` + `ThreadPoolExecutor` com fallback nativo `.NET P/Invoke SendARP` no Windows e fallback POSIX `/proc/net/arp` em Linux), sem exigir instalação de Nmap ou Npcap.
+- **Controle Dinâmico de Velocidade (Threads):** seleção rápida entre 3 perfis de concorrência diretamente na tela de busca:
+  - **Leve (`32` threads):** ideal para redes sensíveis ou estações com poucos recursos.
+  - **Normal (`64` threads — padrão):** equilíbrio entre velocidade e uso de rede.
+  - **Turbo (`128` threads):** máxima agilidade em redes amplas (`/20`, `/16`).
+- **Desacoplamento de Coletas Pesadas:** a fase rápida executa exclusivamente `ARP (IP + MAC)` → `Resolução OUI local em memória` → `Conciliação instantânea no SQLite (Já cadastrado / DHCP / Pendente)`, deixando a coleta opcional de banners HTTP/SSH/SNMP atrás de um checkbox discreto (desmarcado por padrão) ou via botão de ação SNMP por linha.
+- **Cancelamento Instantâneo:** *flag* `threading.Event` verificada antes de cada IP na fila, encerrando a varredura imediatamente ao clicar em **Parar** sem deixar processos órfãos.
+
+### 2. Streaming Progressivo ao Vivo (`POST /api/discovery/scan/stream` via SSE)
+- Novo endpoint **Server-Sent Events (`text/event-stream`)** com keepalive periódico (`15s`) e detecção segura de desconexão do cliente (`res.on('close')`), enviando cada ativo encontrado assim que responde na rede junto a eventos de progresso (`verificados`, `total`, `encontrados`, `percentual`).
+- Preenchimento progressivo da tabela e da paginação numerada (`1, 2, 3...`) enquanto a busca ainda está em andamento, permitindo filtrar e cadastrar ativos sem aguardar o fim da varredura.
+
+### 3. Parser Inteligente de Sub-rede (CIDR `/8`–`/30`, Máscara Decimal e Faixa de IPs)
+- Validação unificada no backend e frontend (`parseSubnetInput` / `ipaddress.IPv4Network(..., strict=False)`) aceitando de forma transparente:
+  - **Notação CIDR (`/8` a `/30`):** ex. `192.168.1.0/24`, `10.81.0.0/20`.
+  - **Máscara de Sub-rede Completa (Decimal):** ex. `192.168.1.0/255.255.255.0`, `10.81.0.0/255.255.240.0` ou informada separadamente no campo de máscara.
+  - **Faixa Específica de IPs:** `IP Inicial` até `IP Final` (ex. `192.168.1.1` até `192.168.1.50`).
+
+### 4. Redesign Compacto da Descoberta ARP & Filtro Instantâneo ao Vivo
+- **Cabeçalho Limpo em Pills (`Segmented Control`):** alternância compacta entre `[ Sub-rede / Máscara ]` e `[ Faixa de IPs ]`, acompanhada do seletor de velocidade (`Leve`/`Normal`/`Turbo`), dropdown compacto de **Interfaces Detectadas** e barra de **Favoritos** exibida apenas quando houver favoritos salvos.
+- **Linha Única de Campos e Ações:** inputs alinhados horizontalmente aos botões `Iniciar`, `Parar`, `Limpar` e ícone estrela `Salvar Favorito`, além de barra de progresso fina em tempo real (`Verificados / Total / Encontrados`).
+- **Filtro Rápido Durante a Busca:** barra instantânea acima da tabela de descoberta para filtrar ao vivo por **IP, MAC ou Fabricante** e chips de situação (**Todos**, **Pendentes**, **Cadastrados**, **IP alterado / DHCP**).
+
+### 5. Limpeza de Interface & Estabilidade de Banco de Dados
+- **Monitoramento e Cadastro de Ativo de Rede:** removidos os botões duplicados `+ Novo Ativo` do cabeçalho superior, deixando o layout mais limpo com um único botão `+ Novo Ativo` ao lado da barra de filtros em **Cadastro de Ativo de Rede**.
+- **Feedback na Listagem de Ativos:** adicionado banner dispensável de erro para falhas de exclusão e diferenciação clara entre lista vazia e filtro sem correspondências (com botão rápido **Limpar Filtros**).
+- **Proteção contra Re-seed Indesejado (`schema_migrations`):** adicionado marcador `initial_assets_seeded` em `src/server/db.ts` para impedir que ativos de demonstração sejam recriados automaticamente após o usuário limpar o banco de rede.
+
+---
+
+## Resumo da Versão `1.1.8`
 
 ### 1. System Monitor (`NETPULSE_MODE=agent`, Porta `3010`) — Modo Cliente Full HD sem Login
 - **Autenticação Automática Segura:** quando executado com `NETPULSE_MODE=agent`, o cliente elimina a tela de login e autentica automaticamente requisições provenientes de **loopback (`127.0.0.1`, `::1`)** e **LAN privada RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)**. O servidor (`NETPULSE_MODE=server`) mantém integralmente o fluxo normal de login.
@@ -57,7 +90,7 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 
 ## Principais Recursos do NetPulse Local
 - **Monitoramento em Tempo Real:** Ping ICMP, Telemetria Cliente + Ping, SNMP v1/v2c multi-fabricante (Aruba/HP, Ruckus/Brocade, Cisco, Enterasys/Extreme, FortiGate, Nobreaks/UPS RFC 1628/APC e Câmeras IP).
-- **Descoberta ARP & Inventário:** Varredura por CIDR (`/8` a `/30`) ou Faixa Específica de IPs (Início–Fim), Faixas Favoritas em 1 clique, botões Iniciar/Parar/Limpar, paginação numerada, identificação OUI de fabricante, coleta SNMP no cadastro e exportações **CSV/Excel** e **PDF**.
+- **Descoberta ARP & Inventário:** Motor nativo Win32 `SendARP` com streaming ao vivo (SSE), perfis de velocidade (`Leve 32`, `Normal 64`, `Turbo 128`), varredura por CIDR (`/8` a `/30`), Máscara Decimal (`255.255.240.0`) ou Faixa Específica de IPs (Início–Fim), Faixas Favoritas em 1 clique, filtro instantâneo durante a busca, botões Iniciar/Parar/Limpar, paginação numerada, identificação OUI de fabricante, coleta SNMP no cadastro e exportações **CSV/Excel** e **PDF**.
 - **Grupos de Ativos & Ações em Massa:** Grade visual de ícones de rede, filtros dinâmicos por grupo e operações em lote.
 - **Alertas SMTP, Falhas e Auditoria:** Configuração de servidor SMTP com senha criptografada (`AES-256-GCM`) e teste de envio, histórico deduplicado `logs_falhas_ativos` e trilha imutável `auditoria_logs`.
 
@@ -84,21 +117,21 @@ Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem l
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.8`)
+## Como Gerar os Instaladores Windows (`1.1.9`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.8.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.8.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.8.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.8.exe`
+- `release/NetPulse-Local-Setup-1.1.9.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

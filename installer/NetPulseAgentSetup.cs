@@ -70,7 +70,7 @@ namespace NetPulseAgentSetup
                 if (ver != null) return string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build);
             }
             catch { }
-            return "1.1.8";
+            return "1.1.9";
         }
 
         private void InitializeUi()

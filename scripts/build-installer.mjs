@@ -96,6 +96,11 @@ fs.copyFileSync(
   path.join(rootDir, 'scripts', 'configure-firewall.ps1'),
   path.join(portableDir, 'configure-firewall.ps1'),
 );
+fs.mkdirSync(path.join(portableDir, 'scripts'), { recursive: true });
+fs.copyFileSync(
+  path.join(rootDir, 'scripts', 'arp_fast_scanner.py'),
+  path.join(portableDir, 'scripts', 'arp_fast_scanner.py'),
+);
 fs.cpSync(path.join(rootDir, 'dist'), path.join(portableDir, 'dist'), { recursive: true });
 fs.cpSync(path.join(rootDir, 'dist-server'), path.join(portableDir, 'server'), { recursive: true });
 
