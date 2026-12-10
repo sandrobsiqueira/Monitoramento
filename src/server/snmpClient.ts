@@ -1,5 +1,7 @@
 import dgram from 'dgram';
-import type { SnmpVersion } from '../types/models';
+import type { DiskPartitionMetric, SnmpVersion } from '../types/models';
+import { normalizeDiskMountLabel } from '../utils/validation';
+import { consolidateDiskMetrics, type ConsolidatedDiskSummary } from './hardwareMonitor';
 
 export interface SnmpTarget {
   host: string;
@@ -45,6 +47,11 @@ export interface SnmpTelemetryResult {
   temperatureC: number | null;
   networkRxMbps: number | null;
   networkTxMbps: number | null;
+  diskUsedBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  diskPercent: number | null;
+  diskPartitions: DiskPartitionMetric[];
   activeInterfaces: number | null;
   error?: string;
 }
@@ -1430,6 +1437,89 @@ async function collectTemperatureByVendor(
   }
 }
 
+// ---------- HOST-RESOURCES-MIB DISCO (hrStorageTable — hrStorageFixedDisk) ----------
+
+const HR_STORAGE_FIXED_DISK_OID = '1.3.6.1.2.1.25.2.1.4';
+
+async function collectDiskViaSnmp(target: SnmpTarget): Promise<ConsolidatedDiskSummary> {
+  const empty: ConsolidatedDiskSummary = {
+    diskUsedBytes: null,
+    diskFreeBytes: null,
+    diskTotalBytes: null,
+    diskPercent: null,
+    diskPartitions: [],
+  };
+
+  // hrStorageType: 1.3.6.1.2.1.25.2.3.1.2 — filtra EXCLUSIVAMENTE hrStorageFixedDisk (.25.2.1.4)
+  const typeRows = await snmpWalk(target, '1.3.6.1.2.1.25.2.3.1.2', 48, 950);
+  const fixedDiskIndices = typeRows
+    .filter((vb) => isValidVarBind(vb) && String(vb.value ?? '').replace(/^\./, '') === HR_STORAGE_FIXED_DISK_OID)
+    .map((vb) => vb.oid.split('.').pop() ?? '')
+    .filter(Boolean);
+
+  if (fixedDiskIndices.length === 0) {
+    return empty;
+  }
+
+  const partitions: DiskPartitionMetric[] = [];
+  const seenMounts = new Set<string>();
+
+  for (const idx of fixedDiskIndices.slice(0, 24)) {
+    const details = await snmpGet(
+      target,
+      [
+        `1.3.6.1.2.1.25.2.3.1.3.${idx}`, // hrStorageDescr
+        `1.3.6.1.2.1.25.2.3.1.4.${idx}`, // hrStorageAllocationUnits
+        `1.3.6.1.2.1.25.2.3.1.5.${idx}`, // hrStorageSize
+        `1.3.6.1.2.1.25.2.3.1.6.${idx}`, // hrStorageUsed
+      ],
+      900,
+    );
+    if (!details || details.length === 0) continue;
+
+    const rawDescr = details.find((v) => v.oid === `1.3.6.1.2.1.25.2.3.1.3.${idx}`)?.value;
+    const allocUnits = asNumber(details.find((v) => v.oid === `1.3.6.1.2.1.25.2.3.1.4.${idx}`)?.value);
+    const sizeUnits = asNumber(details.find((v) => v.oid === `1.3.6.1.2.1.25.2.3.1.5.${idx}`)?.value);
+    const usedUnits = asNumber(details.find((v) => v.oid === `1.3.6.1.2.1.25.2.3.1.6.${idx}`)?.value);
+
+    if (
+      allocUnits === null ||
+      allocUnits <= 0 ||
+      sizeUnits === null ||
+      sizeUnits <= 0 ||
+      usedUnits === null ||
+      usedUnits < 0
+    ) {
+      continue;
+    }
+
+    // Trata inteiros 32-bit com sinal negativo em alguns agentes SNMP de discos > 2TB
+    const safeSize = sizeUnits < 0 ? sizeUnits + 0x100000000 : sizeUnits;
+    const safeUsed = usedUnits < 0 ? usedUnits + 0x100000000 : usedUnits;
+
+    const totalBytes = safeSize * allocUnits;
+    const usedBytes = Math.min(totalBytes, safeUsed * allocUnits);
+    const freeBytes = Math.max(0, totalBytes - usedBytes);
+    if (totalBytes <= 0) continue;
+
+    const mount = normalizeDiskMountLabel(typeof rawDescr === 'string' ? rawDescr : `Disco ${idx}`);
+    if (seenMounts.has(mount)) continue;
+    seenMounts.add(mount);
+
+    partitions.push({
+      mount,
+      fstype: 'SNMP FixedDisk',
+      used_bytes: Math.round(usedBytes),
+      free_bytes: Math.round(freeBytes),
+      total_bytes: Math.round(totalBytes),
+      percent: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
+      temp_c: null,
+    });
+  }
+
+  return consolidateDiskMetrics(partitions);
+}
+
 // ---------- IF-MIB TRAFFIC & INTERFACES ----------
 
 async function collectTrafficViaSnmp(
@@ -1568,6 +1658,11 @@ export async function collectSnmpTelemetry(
       temperatureC: null,
       networkRxMbps: null,
       networkTxMbps: null,
+      diskUsedBytes: null,
+      diskFreeBytes: null,
+      diskTotalBytes: null,
+      diskPercent: null,
+      diskPartitions: [],
       activeInterfaces: null,
       error: `Sem resposta SNMP (${target.host}:${target.port}, v${target.version}). Verifique se o serviço SNMP está ativo, a community está correta e a porta UDP ${target.port} liberada.`,
     };
@@ -1590,7 +1685,7 @@ export async function collectSnmpTelemetry(
   const firmware = extractFirmwareFromSysDescr(sysDescr);
 
   // Tratamento individual de erro por métrica: falha/timeout/NoSuchObject em uma métrica nunca aborta as demais
-  let [cpuUsage, memoryUsage, temperatureC, traffic] = await Promise.all([
+  let [cpuUsage, memoryUsage, temperatureC, traffic, disk] = await Promise.all([
     safeMetric(() => collectCpuByVendor(vendor, target), null),
     safeMetric(() => collectMemoryByVendor(vendor, target), null),
     safeMetric(() => collectTemperatureByVendor(vendor, target), null),
@@ -1598,6 +1693,13 @@ export async function collectSnmpTelemetry(
       () => collectTrafficViaSnmp(assetId, target),
       { rxMbps: null, txMbps: null, activeInterfaces: null },
     ),
+    safeMetric(() => collectDiskViaSnmp(target), {
+      diskUsedBytes: null,
+      diskFreeBytes: null,
+      diskTotalBytes: null,
+      diskPercent: null,
+      diskPartitions: [],
+    }),
   ]);
 
   // Detecção automática de Nobreak/UPS genérico (RFC 1628 / APC) caso sysObjectID não identifique o fabricante
@@ -1631,6 +1733,11 @@ export async function collectSnmpTelemetry(
     temperatureC,
     networkRxMbps: traffic.rxMbps,
     networkTxMbps: traffic.txMbps,
+    diskUsedBytes: disk.diskUsedBytes,
+    diskFreeBytes: disk.diskFreeBytes,
+    diskTotalBytes: disk.diskTotalBytes,
+    diskPercent: disk.diskPercent,
+    diskPartitions: disk.diskPartitions,
     activeInterfaces: traffic.activeInterfaces,
   };
 }

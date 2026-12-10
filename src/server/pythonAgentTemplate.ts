@@ -58,6 +58,7 @@ Opcionalmente, instalar psutil acelera a coleta: pip install psutil
 import json
 import os
 import platform
+import re
 import smtplib
 import socket
 import sqlite3
@@ -74,6 +75,12 @@ try:
     import psutil
 except ImportError:
     psutil = None
+
+PSEUDO_FSTYPES = {
+    "tmpfs", "devtmpfs", "squashfs", "overlay", "proc", "sysfs", "devpts",
+    "cgroup", "cgroup2", "autofs", "mqueue", "hugetlbfs", "debugfs", "tracefs",
+    "fusectl", "pstore", "ramfs", "iso9660", "udf", "cdrom",
+}
 
 SERVER_URL = os.environ.get("NETPULSE_SERVER_URL", "${defaultServerUrl}")
 ASSET_IP_OVERRIDE = os.environ.get("NETPULSE_ASSET_IP", "")
@@ -220,14 +227,250 @@ try {
     }
 
 
+def _parse_celsius(raw):
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return round(val, 1) if 5.0 <= val <= 125.0 else None
+    if isinstance(raw, str):
+        m = re.search(r"(-?\\d+(?:[.,]\\d+)?)", raw.strip())
+        if not m:
+            return None
+        try:
+            val = float(m.group(1).replace(",", "."))
+            return round(val, 1) if 5.0 <= val <= 125.0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_lhm_json_tree(tree) -> dict:
+    if not isinstance(tree, dict):
+        return {"cpu_temp_c": None, "disk_temps_c": [], "source": None}
+    cpu_pkg, cpu_tctl, cpu_cores, disk_temps = [], [], [], []
+
+    def walk(node, in_cpu, in_storage, in_temp):
+        text = str(node.get("Text", "")).strip()
+        lower = text.lower()
+        img = str(node.get("ImageURL", "")).lower()
+        sid = str(node.get("SensorId", "")).lower()
+        ntype = str(node.get("Type", "")).lower()
+        is_cpu = in_cpu or "cpu.png" in img or "/cpu/" in sid or bool(re.search(r"\\b(intel\\s+core|amd\\s+ryzen|amd\\s+epyc|intel\\s+xeon|processor)\\b", lower))
+        is_storage = in_storage or any(k in img for k in ("hdd.png", "ssd.png", "nvme.png")) or any(k in sid for k in ("/nvme/", "/hdd/", "/sata/", "/ata/", "/scsi/"))
+        is_temp = in_temp or lower in ("temperatures", "temperaturas") or ntype == "temperature" or "/temperature/" in sid
+        children = node.get("Children") or []
+        val_raw = node.get("Value")
+        if not children and val_raw is not None and (is_temp or "°C" in str(val_raw)):
+            t = _parse_celsius(val_raw)
+            if t is not None:
+                if is_cpu and not is_storage:
+                    if "package" in lower:
+                        cpu_pkg.append(t)
+                    elif any(k in lower for k in ("tctl", "tdie", "ccd1")):
+                        cpu_tctl.append(t)
+                    elif "core" in lower:
+                        cpu_cores.append(t)
+                elif is_storage:
+                    disk_temps.append(t)
+        for ch in children:
+            if isinstance(ch, dict):
+                walk(ch, is_cpu and not is_storage, is_storage, is_temp)
+
+    walk(tree, False, False, False)
+    cpu_t = cpu_pkg[0] if cpu_pkg else cpu_tctl[0] if cpu_tctl else (round(sum(cpu_cores) / len(cpu_cores), 1) if cpu_cores else None)
+    has_any = cpu_t is not None or len(disk_temps) > 0
+    return {"cpu_temp_c": cpu_t, "disk_temps_c": disk_temps, "source": "LibreHardwareMonitor" if has_any else None}
+
+
+def collect_lhm_sensors() -> dict:
+    # Camada 1 — HTTP JSON LibreHardwareMonitor (http://127.0.0.1:8085/data.json, timeout 1.5s)
+    lhm_url = os.environ.get("LHM_URL", "").strip() or f"http://127.0.0.1:{os.environ.get('LHM_PORT', '8085').strip() or '8085'}/data.json"
+    try:
+        req = urllib.request.Request(lhm_url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            if resp.status == 200:
+                parsed = _parse_lhm_json_tree(json.loads(resp.read().decode("utf-8", errors="ignore")))
+                if parsed.get("source") == "LibreHardwareMonitor":
+                    return parsed
+    except Exception:
+        pass
+
+    # Camada 2 — WMI root\\LibreHardwareMonitor (Windows)
+    if platform.system().lower() == "windows":
+        ps_lhm = r"""
+$out = @{ cpu_temp_c = $null; disk_temps_c = @() }
+try {
+  $sensors = Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Where-Object { $_.SensorType -eq 'Temperature' }
+  $pkg = $null; $tctl = $null; $cores = @(); $disks = @()
+  foreach ($s in $sensors) {
+    $v = [double]$s.Value
+    if ($v -lt 5 -or $v -gt 125) { continue }
+    $nm = [string]$s.Name; $id = [string]$s.Identifier
+    if ($id -match '/(nvme|hdd|sata|ata|scsi)/') { $disks += [math]::Round($v, 1) }
+    elseif ($id -match 'cpu') {
+      if ($nm -match 'Package') { $pkg = [math]::Round($v, 1) }
+      elseif ($nm -match 'Tctl|Tdie|CCD1') { if ($null -eq $tctl) { $tctl = [math]::Round($v, 1) } }
+      elseif ($nm -match 'Core') { $cores += $v }
+    }
+  }
+  if ($null -ne $pkg) { $out.cpu_temp_c = $pkg }
+  elseif ($null -ne $tctl) { $out.cpu_temp_c = $tctl }
+  elseif ($cores.Count -gt 0) { $out.cpu_temp_c = [math]::Round(($cores | Measure-Object -Average).Average, 1) }
+  $out.disk_temps_c = $disks
+} catch {}
+$out | ConvertTo-Json -Compress
+""".strip()
+        try:
+            res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_lhm], capture_output=True, text=True, timeout=3.5, check=False)
+            if res.returncode == 0 and res.stdout.strip():
+                d = json.loads(res.stdout.strip())
+                ct = _parse_celsius(d.get("cpu_temp_c"))
+                raw_dt = d.get("disk_temps_c") or []
+                if isinstance(raw_dt, (int, float)):
+                    raw_dt = [raw_dt]
+                dts = [t for t in (_parse_celsius(x) for x in raw_dt) if t is not None]
+                if ct is not None or dts:
+                    return {"cpu_temp_c": ct, "disk_temps_c": dts, "source": "LibreHardwareMonitor"}
+        except Exception:
+            pass
+
+        # Camada 3 — libs/LibreHardwareMonitorLib.dll via pythonnet (opcional/automático)
+        dll_candidates = [
+            os.environ.get("LHM_DLL_PATH", "").strip(),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "libs", "LibreHardwareMonitorLib.dll"),
+            os.path.join(os.getcwd(), "libs", "LibreHardwareMonitorLib.dll"),
+        ]
+        dll_path = next((p for p in dll_candidates if p and os.path.isfile(p)), None)
+        if dll_path:
+            try:
+                import clr  # type: ignore
+                clr.AddReference(dll_path)
+                from LibreHardwareMonitor import Hardware  # type: ignore
+                comp = Hardware.Computer()
+                comp.IsCpuEnabled = True
+                comp.IsStorageEnabled = True
+                comp.Open()
+                pkg, tctl, cores, dts = None, None, [], []
+                try:
+                    for hw in comp.Hardware:
+                        hw.Update()
+                        ht = str(hw.HardwareType).lower()
+                        for s in hw.Sensors:
+                            if str(s.SensorType).lower() != "temperature":
+                                continue
+                            val = _parse_celsius(s.Value)
+                            if val is None:
+                                continue
+                            sn = str(s.Name).lower()
+                            if "cpu" in ht:
+                                if "package" in sn:
+                                    pkg = val
+                                elif "tctl" in sn or "tdie" in sn:
+                                    tctl = tctl or val
+                                elif "core" in sn:
+                                    cores.append(val)
+                            elif "storage" in ht:
+                                dts.append(val)
+                finally:
+                    comp.Close()
+                ct = pkg if pkg is not None else tctl if tctl is not None else (round(sum(cores) / len(cores), 1) if cores else None)
+                if ct is not None or dts:
+                    return {"cpu_temp_c": ct, "disk_temps_c": dts, "source": "LibreHardwareMonitor"}
+            except Exception:
+                pass
+
+    return {"cpu_temp_c": None, "disk_temps_c": [], "source": None}
+
+
+def collect_disk_telemetry(disk_temps_c: list) -> dict:
+    partitions = []
+    if psutil is not None:
+        seen = set()
+        for part in psutil.disk_partitions(all=False):
+            fstype = (part.fstype or "").strip()
+            opts = (part.opts or "").lower()
+            if not fstype or fstype.lower() in PSEUDO_FSTYPES or "cdrom" in opts:
+                continue
+            mount = part.mountpoint.rstrip("\\\\") if platform.system().lower() == "windows" else part.mountpoint
+            if not mount:
+                mount = part.mountpoint
+            if mount in seen:
+                continue
+            try:
+                usage = psutil.disk_usage(part.mountpoint)
+            except Exception:
+                continue
+            if usage.total <= 0:
+                continue
+            seen.add(mount)
+            temp_val = disk_temps_c[len(partitions)] if len(partitions) < len(disk_temps_c) else None
+            partitions.append({
+                "mount": mount,
+                "fstype": fstype,
+                "used_bytes": int(usage.used),
+                "free_bytes": int(usage.free),
+                "total_bytes": int(usage.total),
+                "percent": round((usage.used / usage.total) * 100.0, 1),
+                "temp_c": temp_val,
+            })
+    elif platform.system().lower() == "windows":
+        ps_disk = r"""
+$disks = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue | ForEach-Object {
+  if ($_.Size -and [double]$_.Size -gt 0) {
+    $tot = [int64]$_.Size; $free = [int64]$_.FreeSpace; $used = [math]::Max(0, $tot - $free)
+    @{ mount = [string]$_.DeviceID; fstype = if ($_.FileSystem) { [string]$_.FileSystem } else { 'NTFS' }; used_bytes = $used; free_bytes = $free; total_bytes = $tot; percent = [math]::Round(($used / [double]$tot) * 100.0, 1) }
+  }
+})
+$disks | ConvertTo-Json -Compress
+""".strip()
+        try:
+            res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_disk], capture_output=True, text=True, timeout=4, check=False)
+            if res.returncode == 0 and res.stdout.strip():
+                raw = json.loads(res.stdout.strip())
+                items = raw if isinstance(raw, list) else [raw]
+                for idx, item in enumerate(items):
+                    if isinstance(item, dict) and item.get("total_bytes", 0) > 0:
+                        item["temp_c"] = disk_temps_c[idx] if idx < len(disk_temps_c) else None
+                        partitions.append(item)
+        except Exception:
+            pass
+
+    if not partitions:
+        return {
+            "disk_used_bytes": None,
+            "disk_free_bytes": None,
+            "disk_total_bytes": None,
+            "disk_percent": None,
+            "disk_partitions": [],
+        }
+
+    total_b = sum(p["total_bytes"] for p in partitions)
+    used_b = sum(p["used_bytes"] for p in partitions)
+    free_b = sum(p["free_bytes"] for p in partitions)
+    return {
+        "disk_used_bytes": int(used_b),
+        "disk_free_bytes": int(free_b),
+        "disk_total_bytes": int(total_b),
+        "disk_percent": round((used_b / total_b) * 100.0, 1) if total_b > 0 else None,
+        "disk_partitions": partitions,
+    }
+
+
 def collect_local_telemetry() -> dict:
     is_windows = platform.system().lower() == "windows"
+    lhm = collect_lhm_sensors()
+    disk = collect_disk_telemetry(lhm.get("disk_temps_c") or [])
     result = {
         "cpu_usage": None,
         "memory_usage": None,
-        "temperature_c": None,
+        "temperature_c": lhm.get("cpu_temp_c"),
         "network_rx_mbps": None,
         "network_tx_mbps": None,
+        "disk_used_bytes": disk["disk_used_bytes"],
+        "disk_free_bytes": disk["disk_free_bytes"],
+        "disk_total_bytes": disk["disk_total_bytes"],
+        "disk_percent": disk["disk_percent"],
+        "disk_partitions": disk["disk_partitions"],
+        "telemetry_source_hw": lhm.get("source") or ("psutil" if psutil is not None else None),
     }
 
     if psutil is not None:
@@ -244,7 +487,7 @@ def collect_local_telemetry() -> dict:
         result["network_tx_mbps"] = max(
             0.0, round(((net2.bytes_sent - net1.bytes_sent) * 8.0) / (elapsed * 1_000_000.0), 2)
         )
-        if hasattr(psutil, "sensors_temperatures"):
+        if result["temperature_c"] is None and hasattr(psutil, "sensors_temperatures"):
             temps = psutil.sensors_temperatures() or {}
             for entries in temps.values():
                 if entries:
@@ -258,7 +501,7 @@ def collect_local_telemetry() -> dict:
         or result["network_rx_mbps"] is None
     ):
         native = collect_windows_native_telemetry()
-        for key in result:
+        for key in ("cpu_usage", "memory_usage", "temperature_c", "network_rx_mbps", "network_tx_mbps"):
             if result[key] is None and native.get(key) is not None:
                 result[key] = native[key]
 
@@ -290,7 +533,8 @@ def push_agent_loop(server_url: str, asset_ip: str = "") -> None:
                 print(
                     f"[OK {resp.status}] CPU={payload['cpu_usage']}% | "
                     f"RAM={payload['memory_usage']}% | "
-                    f"Temp={payload['temperature_c']}°C | "
+                    f"Disk={payload.get('disk_percent')}% | "
+                    f"Temp={payload['temperature_c']}°C ({payload.get('telemetry_source_hw') or 'nativo'}) | "
                     f"Rede={payload['network_rx_mbps']} Mbps"
                 )
         except urllib.error.HTTPError as exc:

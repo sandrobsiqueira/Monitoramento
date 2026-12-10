@@ -8,6 +8,7 @@ import type {
   AssetGroup,
   AssetStatus,
   AssetType,
+  DiskPartitionMetric,
   EmailOutboxItem,
   FailureEventType,
   IncidentLog,
@@ -195,6 +196,12 @@ export function initDatabase(): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version TEXT PRIMARY KEY,
+      description TEXT NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_mac ON inventory_assets(mac_address);
     CREATE INDEX IF NOT EXISTS idx_inventory_assets_ip ON inventory_assets(ip_address);
     CREATE INDEX IF NOT EXISTS idx_auditoria_entidade ON auditoria_logs(entidade);
@@ -298,8 +305,40 @@ export function initDatabase(): void {
     db.exec("ALTER TABLE smtp_settings ADD COLUMN senha_criptografada TEXT NOT NULL DEFAULT ''");
   }
 
+  applyMigration2005();
+
   seedDefaultGroupsIfEmpty();
   seedInitialAssetsIfEmpty();
+}
+
+/**
+ * Migração 2005 (100% não-destrutiva e idempotente):
+ * Adiciona colunas de monitoramento de Disco (Disk U/T), partições e fonte de telemetria de hardware
+ * em network_assets sem alterar ou remover dados existentes.
+ */
+export function applyMigration2005(): void {
+  const netCols = db.prepare('PRAGMA table_info(network_assets)').all() as Array<{ name: string }>;
+  const existing = new Set(netCols.map((c) => c.name));
+
+  const additions: Array<[string, string]> = [
+    ['disk_percent', 'REAL'],
+    ['disk_used_bytes', 'INTEGER'],
+    ['disk_free_bytes', 'INTEGER'],
+    ['disk_total_bytes', 'INTEGER'],
+    ['disk_partitions_json', 'TEXT'],
+    ['telemetry_source_hw', 'TEXT'],
+  ];
+
+  for (const [colName, colType] of additions) {
+    if (!existing.has(colName)) {
+      db.exec(`ALTER TABLE network_assets ADD COLUMN ${colName} ${colType}`);
+    }
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO schema_migrations (version, description, applied_at)
+     VALUES ('2005', 'Monitoramento de disco (Disk U/T), partições JSON e fonte de hardware (LibreHardwareMonitor/SNMP/psutil)', ?)`,
+  ).run(new Date().toISOString());
 }
 
 function seedDefaultGroupsIfEmpty(): void {
@@ -610,6 +649,12 @@ export interface RawAssetRow {
   temperature_c: number | null;
   network_rx_mbps: number | null;
   network_tx_mbps: number | null;
+  disk_percent?: number | null;
+  disk_used_bytes?: number | null;
+  disk_free_bytes?: number | null;
+  disk_total_bytes?: number | null;
+  disk_partitions_json?: string | null;
+  telemetry_source_hw?: string | null;
   packet_loss_pct: number;
   downtime_started_at: string | null;
   last_checked_at: string | null;
@@ -645,6 +690,18 @@ export function mapAssetRow(row: RawAssetRow): NetworkAsset {
     asset_type: row.asset_type,
   });
 
+  let diskPartitions: DiskPartitionMetric[] = [];
+  if (row.disk_partitions_json) {
+    try {
+      const parsed = JSON.parse(row.disk_partitions_json);
+      if (Array.isArray(parsed)) {
+        diskPartitions = parsed as DiskPartitionMetric[];
+      }
+    } catch {
+      diskPartitions = [];
+    }
+  }
+
   return {
     id: row.id,
     name: row.name,
@@ -666,6 +723,12 @@ export function mapAssetRow(row: RawAssetRow): NetworkAsset {
     temperature_c: row.temperature_c,
     network_rx_mbps: row.network_rx_mbps,
     network_tx_mbps: row.network_tx_mbps,
+    disk_percent: row.disk_percent ?? null,
+    disk_used_bytes: row.disk_used_bytes ?? null,
+    disk_free_bytes: row.disk_free_bytes ?? null,
+    disk_total_bytes: row.disk_total_bytes ?? null,
+    disk_partitions: diskPartitions,
+    telemetry_source_hw: row.telemetry_source_hw ?? null,
     packet_loss_pct: row.packet_loss_pct,
     downtime_started_at: row.downtime_started_at,
     last_checked_at: row.last_checked_at,

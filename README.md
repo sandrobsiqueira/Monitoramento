@@ -1,0 +1,125 @@
+# NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
+
+**Versão Atual:** `v1.1.8`  
+**Autor:** Sandro B. Siqueira
+
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, descoberta ARP, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — agora distribuído em dois aplicativos Windows auto-contidos:
+
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.8.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, descoberta ARP, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.8.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+
+---
+
+## Novidades da Versão `1.1.8`
+
+### 1. System Monitor (`NETPULSE_MODE=agent`, Porta `3010`) — Modo Cliente Full HD sem Login
+- **Autenticação Automática Segura:** quando executado com `NETPULSE_MODE=agent`, o cliente elimina a tela de login e autentica automaticamente requisições provenientes de **loopback (`127.0.0.1`, `::1`)** e **LAN privada RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)**. O servidor (`NETPULSE_MODE=server`) mantém integralmente o fluxo normal de login.
+- **Layout Exclusivo Full HD (`1920×1080`):** interface em largura total sem menu lateral esquerdo, cabeçalho **System Monitor**, indicador ao vivo de status da conexão com o servidor e botão no canto superior direito para abrir/fechar o painel **Configuração de Servidor (Local)** (IP/Hostname, porta `3000`, protocolo HTTP/HTTPS, chave `x-telemetry-key`, intervalo de envio, botão **Testar Conexão com o Servidor** e **Salvar Configurações**).
+- **Envio Contínuo e Resiliente:** coleta em segundo plano e envia periodicamente ao endpoint `POST /api/telemetry/ingest` do servidor NetPulse todas as métricas da máquina (CPU + núcleos, RAM/Virtual, temperatura real, GPUs/VRAM, **Disco `Disk (U/T)` + partições/SMART**, Placa-mãe/Fans/Voltagens, Rede, Bateria e `all_sensors`), com retry silencioso e conciliação automática no servidor por `asset_id`, `mac_address` (com atualização automática de IP DHCP), `ip_address` e `hostname`.
+
+### 2. Executável `NetPulseLocalAgent.exe`, LibreHardwareMonitor Embutido, Bandeja e Firewall
+- **LibreHardwareMonitor Embutido (`tools/LibreHardwareMonitor/`):** o script `npm run agent:build` baixa/copia os binários oficiais do LibreHardwareMonitor e grava automaticamente `LibreHardwareMonitor.config` pré-configurado para rodar oculto na bandeja com Web Server ativo em **`127.0.0.1:8085`**, temperatura em **Celsius (`°C`)** e todos os sensores habilitados.
+- **Execução Silenciosa Elevada (Sem UAC no Boot):** o instalador do cliente cria e inicia automaticamente a Tarefa Agendada do Windows **`NetPulse_LibreHardwareMonitor`** (`scripts/setup-lhm-task.ps1`, `RunLevel = Highest`, gatilhos `AtStartup` + `AtLogOn`).
+- **Watchdog Integrado:** tanto o launcher nativo (`NetPulseLocalAgent.exe`) quanto o backend (`src/server/lhmWatchdog.ts`) monitoram continuamente `127.0.0.1:8085/data.json` e reiniciam o LibreHardwareMonitor silenciosamente caso pare, mantendo fallback seguro para WMI/`psutil`.
+- **Janela Maximizada e Bandeja (System Tray):** abre maximizado (`--start-maximized`) pelo atalho e suporta `--minimized` para iniciar na bandeja no boot/pós-instalação com menu de contexto (*Abrir System Monitor*, *Configurar Servidor Local*, *Iniciar Sensores*, *Aplicar Regras de Firewall*, *Sair*).
+- **Regras Automáticas de Firewall do Windows (`scripts/configure-firewall.ps1`):** criação idempotente (Entrada e Saída) liberando:
+  - `TCP 443` (HTTPS Servidor NetPulse)
+  - `TCP 3000` (Servidor NetPulse Local)
+  - `TCP 3010` (`NetPulseLocalAgent.exe` — System Monitor)
+  - `TCP 8085` restrito a **loopback (`127.0.0.1`)** (LibreHardwareMonitor)
+  - `UDP 161` (SNMP)
+  - `ICMPv4` (Ping)
+
+### 3. Dashboard "Hardware da Máquina"
+- Novo item **Hardware da Máquina** na barra lateral do servidor exibindo em tempo real:
+  - **CPU + Núcleos** (uso total e por núcleo, temperatura real, clock atual/máximo e consumo em Watts).
+  - **RAM & Memória Virtual** (barras separadas de RAM física e Pagefile/Swap + módulos/velocidade).
+  - **GPUs & VRAM** (carga, temperatura, VRAM usada/total, clock, ventoinha e consumo).
+  - **Discos & SMART** (`Disk (U/T)` em `GB`/`TB`, leitura/escrita `MB/s`, temperatura SMART/NVMe e saúde `%`).
+  - **Placa-mãe, Ventoinhas (Fans) & Voltagens**.
+  - **Interfaces de Rede** (IP, MAC, velocidade do link e Download/Upload ao vivo) e **Bateria**.
+- **3 Gráficos em Tempo Real (Recharts, 60 pontos):** CPU/RAM (%), Temperaturas (CPU/GPU/Discos em °C) e Rede (Mbps) / Disco (MB/s).
+- **Aba "Todos os Sensores":** tabela pesquisável e paginada com filtros rápidos por Categoria e Tipo de Sensor.
+- Suporte a `?ativo_id=` na rota `GET /api/hardware/maquina` para visualizar a telemetria completa recebida de agentes remotos.
+
+### 4. Monitoramento de Disco (`Disk (U/T)`) em Tempo Real & Migração `2005`
+- **Coleta Unificada nas 3 Origens:** Host Local (`psutil`/WMI), Agente Remoto (`NetPulseLocalAgent.exe` / `netpulse_local.py --agent`) e SNMP (`HOST-RESOURCES-MIB` filtrando exclusivamente `hrStorageFixedDisk` `1.3.6.1.2.1.25.2.1.4`).
+- **Migração `2005` Não-Destrutiva e Idempotente:** adiciona `disk_percent`, `disk_used_bytes`, `disk_free_bytes`, `disk_total_bytes`, `disk_partitions_json` e `telemetry_source_hw` preservando todos os dados existentes.
+- **Formatação Automática `GB` / `TB`:** valores `< 1024 GB` em `GB` e `>= 1024 GB` em `TB`, exibidos nos cards de monitoramento (com `% ocupado`, `Total`, `Livre` e chips por partição) e no painel lateral de detalhes do ativo.
+
+### 5. Correções de Telemetria Incluídas na `1.1.8`
+- Conversão automática de temperaturas em **Fahrenheit (`°F`) → Celsius (`°C`)** no parser do LibreHardwareMonitor.
+- Classificação correta de APUs (ex.: `AMD Ryzen 5 5600GT with Radeon Graphics`) como **CPU** (priorizando `SensorId` e `ImageURL`).
+- Correção de overflow `Int32` nas consultas PowerShell de discos maiores que `2 GB`.
+- Autodescoberta da porta `8085` do LibreHardwareMonitor em `127.0.0.1` e IPs IPv4 locais.
+
+---
+
+## Principais Recursos do NetPulse Local
+- **Monitoramento em Tempo Real:** Ping ICMP, Telemetria Cliente + Ping, SNMP v1/v2c multi-fabricante (Aruba/HP, Ruckus/Brocade, Cisco, Enterasys/Extreme, FortiGate, Nobreaks/UPS RFC 1628/APC e Câmeras IP).
+- **Descoberta ARP & Inventário:** Varredura por CIDR (`/8` a `/30`) ou Faixa Específica de IPs (Início–Fim), Faixas Favoritas em 1 clique, botões Iniciar/Parar/Limpar, paginação numerada, identificação OUI de fabricante, coleta SNMP no cadastro e exportações **CSV/Excel** e **PDF**.
+- **Grupos de Ativos & Ações em Massa:** Grade visual de ícones de rede, filtros dinâmicos por grupo e operações em lote.
+- **Alertas SMTP, Falhas e Auditoria:** Configuração de servidor SMTP com senha criptografada (`AES-256-GCM`) e teste de envio, histórico deduplicado `logs_falhas_ativos` e trilha imutável `auditoria_logs`.
+
+---
+
+## Como Executar (Desenvolvimento)
+
+### 1. Instalar dependências
+```powershell
+npm.cmd install
+```
+
+### 2. Iniciar o Servidor NetPulse Local (porta `3000`)
+```powershell
+npm.cmd run dev
+```
+Acesse `http://localhost:3000`.
+
+### 3. Iniciar o Cliente System Monitor (`NETPULSE_MODE=agent`, porta `3010`)
+```powershell
+npm.cmd run dev:agent
+```
+Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem login).
+
+---
+
+## Como Gerar os Instaladores Windows (`1.1.8`)
+
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.8.exe`)
+```powershell
+npm.cmd run desktop:build
+```
+
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.8.exe` + LibreHardwareMonitor embutido)
+```powershell
+npm.cmd run agent:build
+```
+
+Os artefatos são gerados em `release/`:
+- `release/NetPulse-Local-Setup-1.1.8.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.8.exe`
+- `release/NetPulse-Local-Portable/`
+- `release/NetPulse-Local-Agent-Portable/`
+
+---
+
+## Validação Rápida (Agente `3010` → Servidor `3000`)
+
+```powershell
+# Verificar tarefa agendada elevada do LibreHardwareMonitor (após instalar o cliente)
+Get-ScheduledTask -TaskName "NetPulse_LibreHardwareMonitor"
+
+# Verificar Web Server do LibreHardwareMonitor em loopback
+Invoke-WebRequest -Uri "http://127.0.0.1:8085/data.json" -UseBasicParsing -TimeoutSec 3
+
+# Testar envio de telemetria do System Monitor (3010) para o Servidor NetPulse (3000)
+Invoke-RestMethod -Method POST -Uri "http://127.0.0.1:3010/api/agent/test-connection" `
+  -ContentType "application/json" `
+  -Body '{"protocol":"http","server_host":"127.0.0.1","server_port":3000}'
+```
+
+---
+
+## Créditos
+© 2026 Desenvolvido por **Sandro B. Siqueira**.

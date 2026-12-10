@@ -448,6 +448,57 @@ test('collectSnmpTelemetry collects IP Camera (embedded Linux) via HOST-RESOURCE
       assert.equal(res.sysName, 'CAM-PORTARIA-01');
       assert.equal(res.cpuUsage, 22);
       assert.equal(res.memoryUsage, 50);
+      assert.equal(res.diskPercent, null);
+      assert.equal(res.diskPartitions.length, 0);
+    },
+  );
+});
+
+test('collectSnmpTelemetry collects fixed disks exclusively from hrStorageTable (hrStorageFixedDisk) ignoring RAM', async () => {
+  // Allocation unit = 4096 bytes
+  // Partition 1 (C:): Size = 100_000_000 units (~381.5 GB), Used = 75_000_000 units (75.0%)
+  // Partition 2 (D:): Size = 300_000_000 units (~1.12 TB), Used = 150_000_000 units (50.0%)
+  // Partition 3 (RAM): hrStorageRam (.2) — MUST BE IGNORED in disk calculation
+  await withMockSnmpServer(
+    [
+      { oid: '1.3.6.1.2.1.1.1.0', tag: 0x04, rawValue: Buffer.from('Windows Server 2022', 'utf8') },
+      { oid: '1.3.6.1.2.1.1.2.0', tag: 0x06, rawValue: encodeRawOidValue('1.3.6.1.4.1.311.1.1.3.1.2') },
+      { oid: '1.3.6.1.2.1.1.3.0', tag: 0x43, rawValue: encodeRawIntValue(500000) },
+      { oid: '1.3.6.1.2.1.1.5.0', tag: 0x04, rawValue: Buffer.from('SRV-WIN-01', 'utf8') },
+      // Index 1: C: (FixedDisk .4)
+      { oid: '1.3.6.1.2.1.25.2.3.1.2.1', tag: 0x06, rawValue: encodeRawOidValue('1.3.6.1.2.1.25.2.1.4') },
+      { oid: '1.3.6.1.2.1.25.2.3.1.3.1', tag: 0x04, rawValue: Buffer.from('C:\\ Label:OS  Serial Number abcd1234', 'utf8') },
+      { oid: '1.3.6.1.2.1.25.2.3.1.4.1', tag: 0x02, rawValue: encodeRawIntValue(4096) },
+      { oid: '1.3.6.1.2.1.25.2.3.1.5.1', tag: 0x02, rawValue: encodeRawIntValue(100_000_000) },
+      { oid: '1.3.6.1.2.1.25.2.3.1.6.1', tag: 0x02, rawValue: encodeRawIntValue(75_000_000) },
+      // Index 2: D: (FixedDisk .4)
+      { oid: '1.3.6.1.2.1.25.2.3.1.2.2', tag: 0x06, rawValue: encodeRawOidValue('1.3.6.1.2.1.25.2.1.4') },
+      { oid: '1.3.6.1.2.1.25.2.3.1.3.2', tag: 0x04, rawValue: Buffer.from('D:\\ Label:Dados', 'utf8') },
+      { oid: '1.3.6.1.2.1.25.2.3.1.4.2', tag: 0x02, rawValue: encodeRawIntValue(4096) },
+      { oid: '1.3.6.1.2.1.25.2.3.1.5.2', tag: 0x02, rawValue: encodeRawIntValue(300_000_000) },
+      { oid: '1.3.6.1.2.1.25.2.3.1.6.2', tag: 0x02, rawValue: encodeRawIntValue(150_000_000) },
+      // Index 3: Physical RAM (.2)
+      { oid: '1.3.6.1.2.1.25.2.3.1.2.3', tag: 0x06, rawValue: encodeRawOidValue('1.3.6.1.2.1.25.2.1.2') },
+      { oid: '1.3.6.1.2.1.25.2.3.1.3.3', tag: 0x04, rawValue: Buffer.from('Physical Memory', 'utf8') },
+      { oid: '1.3.6.1.2.1.25.2.3.1.4.3', tag: 0x02, rawValue: encodeRawIntValue(65536) },
+      { oid: '1.3.6.1.2.1.25.2.3.1.5.3', tag: 0x02, rawValue: encodeRawIntValue(500_000) },
+      { oid: '1.3.6.1.2.1.25.2.3.1.6.3', tag: 0x02, rawValue: encodeRawIntValue(200_000) }, // 40% RAM
+    ],
+    async (port) => {
+      const target = { host: '127.0.0.1', port, community: 'public', version: '2c' as const };
+      const res = await collectSnmpTelemetry(null, target);
+      assert.equal(res.ok, true);
+      assert.equal(res.memoryUsage, 40);
+      assert.equal(res.diskPartitions.length, 2);
+      assert.equal(res.diskPartitions[0].mount, 'C:');
+      assert.equal(res.diskPartitions[0].percent, 75);
+      assert.equal(res.diskPartitions[1].mount, 'D:');
+      assert.equal(res.diskPartitions[1].percent, 50);
+      // Total = 400_000_000 * 4096, Used = 225_000_000 * 4096 -> 56.3%
+      assert.equal(res.diskTotalBytes, 400_000_000 * 4096);
+      assert.equal(res.diskUsedBytes, 225_000_000 * 4096);
+      assert.equal(res.diskFreeBytes, 175_000_000 * 4096);
+      assert.equal(res.diskPercent, 56.3);
     },
   );
 });

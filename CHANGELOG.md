@@ -2,6 +2,32 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.8] - 2026-12-09
+
+### Adicionado
+- **System Monitor — Aplicativo Cliente Full HD sem Login (`NETPULSE_MODE=agent`, Porta `3010`):**
+  - Novo modo de execução `NETPULSE_MODE=agent` com autenticação automática exclusiva para **loopback (`127.0.0.1`, `::1`)** e **LAN privada RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)**, eliminando a tela de login no cliente e preservando 100% do fluxo de autenticação no servidor (`NETPULSE_MODE=server`).
+  - Layout dedicado **System Monitor** em largura total otimizado para **Full HD (`1920×1080`)**, sem barra lateral, com botão no canto superior direito para abrir/fechar o painel **Configuração de Servidor (Local)** (IP/Hostname, porta `3000`, protocolo HTTP/HTTPS, chave de telemetria, intervalo de envio, botão **"Testar Conexão com o Servidor"** e status em tempo real).
+  - Envio contínuo em segundo plano (`src/server/agentForwarder.ts`) de telemetria completa (CPU + núcleos, RAM/Virtual, Temperatura real, GPUs/VRAM, Disco `Disk (U/T)` + partições/SMART, Placa-mãe/Fans/Voltagens, Rede, Bateria e `all_sensors`) com retry silencioso e conciliação automática no servidor por `asset_id`, `mac_address` (atualizando IP em caso de DHCP), `ip_address` e `hostname`.
+- **Executável `NetPulseLocalAgent.exe`, LibreHardwareMonitor Embutido, Bandeja e Firewall:**
+  - Pipeline automatizado (`npm run agent:build`) que prepara/embute o **LibreHardwareMonitor** em `tools/LibreHardwareMonitor/` com `LibreHardwareMonitor.config` pré-configurado (`127.0.0.1:8085`, modo oculto/bandeja, Celsius e todos os grupos de sensores habilitados) e gera `NetPulseLocalAgent.exe` + `NetPulse-Local-Agent-Setup-1.1.8.exe`.
+  - Janela maximizada (`--start-maximized`) ao abrir pelo atalho e suporte à flag `--minimized` para iniciar minimizado na bandeja do Windows no boot/pós-instalação.
+  - Tarefa agendada elevada `NetPulse_LibreHardwareMonitor` (`setup-lhm-task.ps1`, `RunLevel = Highest`, sem UAC no boot) iniciada automaticamente ao fim da instalação + **Watchdog integrado** no launcher C# e no backend Node (`src/server/lhmWatchdog.ts`).
+  - Script idempotente `scripts/configure-firewall.ps1` criando regras de Entrada e Saída para `TCP 443`, `TCP 3000`, `TCP 3010`, `TCP 8085` (restrito a loopback `127.0.0.1`), `UDP 161` (SNMP) e `ICMPv4` (Ping).
+- **Dashboard "Hardware da Máquina":**
+  - Novo item **Hardware da Máquina** na barra lateral do servidor exibindo em tempo real **CPU + núcleos**, **RAM / Memória Virtual**, **GPUs / VRAM**, **Discos / SMART**, **Placa-mãe / Fans / Voltagens**, **Rede** e **Bateria**, 3 gráficos ao vivo (janela circular de 60 pontos) e aba pesquisável/paginada **Todos os Sensores (`all_sensors`)** com filtros por categoria e tipo.
+  - Endpoint `GET /api/hardware/maquina` com suporte a `?ativo_id=` para inspecionar agentes remotos conectados.
+- **Integração com LibreHardwareMonitor (4 camadas) e Monitoramento de Disco (`Disk (U/T)`) + Migração `2005`:**
+  - Coleta modular em cascata (HTTP JSON porta `8085` com autodescoberta `127.0.0.1` + LAN local → WMI `root\LibreHardwareMonitor` → `libs/LibreHardwareMonitorLib.dll` via `pythonnet` → fallback `psutil`/nativo) em `src/server/hardwareMonitor.ts` e `hardware_monitor.py`.
+  - Coleta padronizada de disco (`disk_percent`, `disk_used_bytes`, `disk_free_bytes`, `disk_total_bytes` e `disk_partitions`) via **Host Local**, **Agente Remoto** e **SNMP (`HOST-RESOURCES-MIB` / `hrStorageFixedDisk`)**.
+  - **Migração `2005`** (100% não-destrutiva e idempotente em `schema_migrations`), formatação automática **`GB` / `TB`**, chips por partição nos cards de monitoramento e seção completa de armazenamento no painel lateral de detalhes.
+
+### Corrigido
+- Conversão automática de sensores em **Fahrenheit (`°F`) → Celsius (`°C`)** no parser do LibreHardwareMonitor.
+- Classificação correta de APUs (ex.: `AMD Ryzen 5 5600GT with Radeon Graphics`) priorizando `SensorId` e `ImageURL` antes de regex por nome de GPU.
+- Corrigido overflow `Int32` nas consultas PowerShell de discos maiores que 2 GB (`[math]::Max([int64]0, [int64]($tot - $free))`).
+- Corrigida consulta SQLite na conciliação por MAC Address em `monitorEngine.ts` e leitura de histórico remoto em `machineHardwareService.ts`.
+
 ## [1.1.7] - 2026-12-09
 
 ### Adicionado

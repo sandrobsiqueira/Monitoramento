@@ -5,6 +5,7 @@ import {
   BatteryCharging,
   CheckCircle2,
   Cpu,
+  Database,
   HardDrive,
   History,
   Mail,
@@ -33,6 +34,7 @@ import type {
 import {
   alertModeLabel,
   canManageAssets,
+  formatStorageSize,
   getAssetStatusDisplay,
   monitoringModeLabel,
   resolveMonitoringMode,
@@ -66,6 +68,21 @@ function formatBandwidth(mbps: number | null): string {
   if (mbps >= 1) return `${mbps.toFixed(1)} Mbps`;
   const kbps = Math.round(mbps * 1000);
   return `${kbps} Kbps`;
+}
+
+function diskPercentToneClass(percent: number | null | undefined): string {
+  if (percent === null || percent === undefined || !Number.isFinite(percent)) {
+    return 'text-slate-900';
+  }
+  if (percent >= 90) return 'text-red-600';
+  if (percent >= 75) return 'text-amber-700';
+  return 'text-emerald-700';
+}
+
+function diskChipToneClass(percent: number): string {
+  if (percent >= 90) return 'bg-red-50 text-red-800 border-red-200';
+  if (percent >= 75) return 'bg-amber-50 text-amber-800 border-amber-200';
+  return 'bg-emerald-50/80 text-emerald-800 border-emerald-200';
 }
 
 function formatLastChecked(iso: string | null): string {
@@ -646,6 +663,14 @@ export function MonitoringView({
                               SNMP v{asset.snmp_version ?? '2c'}
                             </span>
                           )}
+                          {asset.telemetry_source_hw === 'LibreHardwareMonitor' && (
+                            <span
+                              title="Sensores reais de hardware via LibreHardwareMonitor"
+                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold font-mono border bg-sky-50 text-sky-800 border-sky-200"
+                            >
+                              LHM
+                            </span>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -670,81 +695,139 @@ export function MonitoringView({
                     </span>
                   </div>
 
-                  {/* 5 Telemetry Readings: CPU/Carga, Memória/Bateria, Temperatura, Rede, Ping */}
+                  {/* 6 Telemetry Readings: CPU/Carga, Memória/Bateria, Disk (U/T), Temperatura, Rede, Ping */}
                   {(() => {
                     const isUps =
                       asset.snmp_vendor === 'ups' ||
                       /\b(nobreak|no-break|ups)\b/i.test(asset.grupo?.nome ?? '');
+                    const hasDisk =
+                      asset.disk_percent !== null && asset.disk_percent !== undefined;
+                    const partitions = asset.disk_partitions ?? [];
+                    const visibleChips = partitions.slice(0, 3);
+                    const extraChipsCount = Math.max(0, partitions.length - visibleChips.length);
+
                     return (
-                      <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-5 gap-3">
-                        <div>
-                          <p className="text-xs text-slate-500 flex items-center gap-1">
-                            {isUps ? (
-                              <Zap className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            ) : (
-                              <Cpu className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                      <>
+                        <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                          <div>
+                            <p className="text-xs text-slate-500 flex items-center gap-1">
+                              {isUps ? (
+                                <Zap className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              ) : (
+                                <Cpu className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              )}
+                              <span>{isUps ? 'Carga Saída' : 'CPU'}</span>
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                              {formatMetric(asset.cpu_usage, '%')}
+                            </p>
+                          </div>
+
+                          <div>
+                            <p className="text-xs text-slate-500 flex items-center gap-1">
+                              {isUps ? (
+                                <BatteryCharging className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              ) : (
+                                <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              )}
+                              <span>{isUps ? 'Bateria' : 'Memória'}</span>
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                              {formatMetric(asset.memory_usage, '%')}
+                            </p>
+                          </div>
+
+                          <div>
+                            <p className="text-xs text-slate-500 flex items-center gap-1">
+                              <Database className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              <span>Disk (U/T)</span>
+                            </p>
+                            <p
+                              className={`mt-1 font-mono text-sm font-semibold tabular-nums ${diskPercentToneClass(asset.disk_percent)}`}
+                              title={
+                                hasDisk
+                                  ? `Usado: ${formatStorageSize(asset.disk_used_bytes)} | Livre: ${formatStorageSize(asset.disk_free_bytes)} | Total: ${formatStorageSize(asset.disk_total_bytes)}`
+                                  : 'Sem disco fixo reportado'
+                              }
+                            >
+                              {hasDisk ? `${asset.disk_percent!.toFixed(1)}%` : '—'}
+                            </p>
+                            {hasDisk && (
+                              <p className="text-[10px] font-mono text-slate-500 tabular-nums leading-tight mt-0.5">
+                                L: {formatStorageSize(asset.disk_free_bytes)} / T:{' '}
+                                {formatStorageSize(asset.disk_total_bytes)}
+                              </p>
                             )}
-                            <span>{isUps ? 'Carga Saída' : 'CPU'}</span>
-                          </p>
-                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {formatMetric(asset.cpu_usage, '%')}
-                          </p>
+                          </div>
+
+                          <div>
+                            <p className="text-xs text-slate-500 flex items-center gap-1">
+                              <Thermometer className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              <span>{isUps ? 'Temp. Bat.' : 'Temp.'}</span>
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                              {formatMetric(asset.temperature_c, '°C')}
+                            </p>
+                          </div>
+
+                          <div>
+                            <p className="text-xs text-slate-500 flex items-center gap-1">
+                              <Wifi className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              <span>Rede</span>
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                              {formatBandwidth(asset.network_rx_mbps)}
+                            </p>
+                          </div>
+
+                          <div>
+                            <p className="text-xs text-slate-500 flex items-center gap-1">
+                              <Radio className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              <span>Ping</span>
+                            </p>
+                            <p
+                              className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                                isOffline
+                                  ? 'text-red-600'
+                                  : isWarn
+                                    ? 'text-amber-700'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {asset.last_ping_ms !== null
+                                ? `${asset.last_ping_ms.toFixed(1)} ms`
+                                : 'Sem resposta'}
+                            </p>
+                          </div>
                         </div>
 
-                        <div>
-                          <p className="text-xs text-slate-500 flex items-center gap-1">
-                            {isUps ? (
-                              <BatteryCharging className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            ) : (
-                              <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        {visibleChips.length > 0 && (
+                          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                            {visibleChips.map((part) => (
+                              <span
+                                key={part.mount}
+                                title={`${part.mount} (${part.fstype}) — Usado: ${formatStorageSize(part.used_bytes)} | Livre: ${formatStorageSize(part.free_bytes)} | Total: ${formatStorageSize(part.total_bytes)}${part.temp_c !== null && part.temp_c !== undefined ? ` | Temp.: ${part.temp_c.toFixed(1)}°C` : ''}`}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums ${diskChipToneClass(part.percent)}`}
+                              >
+                                <span className="font-semibold">{part.mount}</span>
+                                <span>{Math.round(part.percent)}%</span>
+                                <span aria-hidden="true">•</span>
+                                <span>{formatStorageSize(part.free_bytes)} livres</span>
+                              </span>
+                            ))}
+                            {extraChipsCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectAsset(asset)}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-mono font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                title="Ver todas as partições no painel de detalhes"
+                              >
+                                +{extraChipsCount}
+                              </button>
                             )}
-                            <span>{isUps ? 'Bateria' : 'Memória'}</span>
-                          </p>
-                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {formatMetric(asset.memory_usage, '%')}
-                          </p>
-                        </div>
-
-                        <div>
-                          <p className="text-xs text-slate-500 flex items-center gap-1">
-                            <Thermometer className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            <span>{isUps ? 'Temp. Bat.' : 'Temp.'}</span>
-                          </p>
-                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {formatMetric(asset.temperature_c, '°C')}
-                          </p>
-                        </div>
-
-                        <div>
-                          <p className="text-xs text-slate-500 flex items-center gap-1">
-                            <Wifi className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            <span>Rede</span>
-                          </p>
-                          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {formatBandwidth(asset.network_rx_mbps)}
-                          </p>
-                        </div>
-
-                        <div>
-                          <p className="text-xs text-slate-500 flex items-center gap-1">
-                            <Radio className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            <span>Ping</span>
-                          </p>
-                          <p
-                            className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
-                              isOffline
-                                ? 'text-red-600'
-                                : isWarn
-                                  ? 'text-amber-700'
-                                  : 'text-slate-900'
-                            }`}
-                          >
-                            {asset.last_ping_ms !== null
-                              ? `${asset.last_ping_ms.toFixed(1)} ms`
-                              : 'Sem resposta'}
-                          </p>
-                        </div>
-                      </div>
+                          </div>
+                        )}
+                      </>
                     );
                   })()}
 

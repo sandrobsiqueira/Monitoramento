@@ -92,6 +92,10 @@ runStep('Compilando UninstallNetPulse.exe', cscPath, [
 // 4. Montar pasta portátil completa (release/NetPulse-Local-Portable)
 console.log('\n==> Montando pacote portátil em release/NetPulse-Local-Portable...');
 fs.copyFileSync(iconPath, path.join(portableDir, 'icon.ico'));
+fs.copyFileSync(
+  path.join(rootDir, 'scripts', 'configure-firewall.ps1'),
+  path.join(portableDir, 'configure-firewall.ps1'),
+);
 fs.cpSync(path.join(rootDir, 'dist'), path.join(portableDir, 'dist'), { recursive: true });
 fs.cpSync(path.join(rootDir, 'dist-server'), path.join(portableDir, 'server'), { recursive: true });
 

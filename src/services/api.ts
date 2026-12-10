@@ -1,4 +1,7 @@
 import type {
+  AgentConfigResponse,
+  AgentServerConfigUpdatePayload,
+  AgentTestConnectionResponse,
   ArpScanRequest,
   ArpScanResult,
   AssetFailureLogListResponse,
@@ -12,6 +15,7 @@ import type {
   InventoryAsset,
   InventoryAssetPayload,
   LocalSubnetOption,
+  MachineHardwareSnapshot,
   MonitoringMode,
   MonitoringSnapshotResponse,
   NetworkAsset,
@@ -67,6 +71,30 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   getAuthStatus(): Promise<AuthStatusResponse> {
     return request<AuthStatusResponse>('/api/auth/status');
+  },
+
+  getAgentSession(): Promise<AuthSessionResponse> {
+    return request<AuthSessionResponse>('/api/auth/agent-session');
+  },
+
+  getAgentConfig(): Promise<AgentConfigResponse> {
+    return request<AgentConfigResponse>('/api/agent/config');
+  },
+
+  saveAgentConfig(payload: AgentServerConfigUpdatePayload): Promise<AgentConfigResponse> {
+    return request<AgentConfigResponse>('/api/agent/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testAgentConnection(
+    payload?: Partial<AgentServerConfigUpdatePayload>,
+  ): Promise<AgentTestConnectionResponse> {
+    return request<AgentTestConnectionResponse>('/api/agent/test-connection', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
   },
 
   bootstrapAdmin(payload: {
@@ -227,6 +255,11 @@ export const api = {
   // Monitoring
   getMonitoringSnapshot(): Promise<MonitoringSnapshotResponse> {
     return request<MonitoringSnapshotResponse>('/api/monitoring/snapshot');
+  },
+
+  getMachineHardware(ativoId?: number | null): Promise<MachineHardwareSnapshot> {
+    const qs = ativoId ? `?ativo_id=${encodeURIComponent(String(ativoId))}` : '';
+    return request<MachineHardwareSnapshot>(`/api/hardware/maquina${qs}`);
   },
 
   checkAllAssetsNow(): Promise<MonitoringSnapshotResponse> {

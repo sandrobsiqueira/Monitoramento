@@ -2,7 +2,12 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import { performance } from 'perf_hooks';
+import type { DiskPartitionMetric } from '../types/models';
 import { isValidIpOrHost } from '../utils/validation';
+import {
+  consolidateDiskMetrics,
+  queryLibreHardwareMonitorHttp,
+} from './hardwareMonitor';
 
 export interface ProbeResult {
   reachable: boolean;
@@ -17,6 +22,12 @@ export interface LocalHostTelemetry {
   temperatureC: number | null;
   networkRxMbps: number | null;
   networkTxMbps: number | null;
+  diskUsedBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  diskPercent: number | null;
+  diskPartitions: DiskPartitionMetric[];
+  telemetrySourceHw: string | null;
 }
 
 function extractFailureReason(output: string): string {
@@ -200,21 +211,58 @@ export function isLocalHostTarget(target: string): boolean {
   return false;
 }
 
-export function parseWindowsSensorJson(rawJson: string): {
+export interface ParsedWindowsSensors {
   temperatureC: number | null;
+  lhmCpuTempC: number | null;
+  lhmDiskTempsC: number[];
   networkRxMbps: number | null;
   networkTxMbps: number | null;
-} {
+  diskPartitions: DiskPartitionMetric[];
+}
+
+export function parseWindowsSensorJson(rawJson: string): ParsedWindowsSensors {
   try {
     const data = JSON.parse(rawJson.trim()) as {
       temp?: number | null;
+      lhmTemp?: number | null;
+      lhmDiskTemps?: number[] | number | null;
       rxBps?: number | null;
       txBps?: number | null;
+      disks?:
+        | Array<{
+            mount?: string;
+            fstype?: string;
+            used_bytes?: number;
+            free_bytes?: number;
+            total_bytes?: number;
+            percent?: number;
+          }>
+        | {
+            mount?: string;
+            fstype?: string;
+            used_bytes?: number;
+            free_bytes?: number;
+            total_bytes?: number;
+            percent?: number;
+          }
+        | null;
     };
-    const tempVal =
-      typeof data.temp === 'number' && Number.isFinite(data.temp) && data.temp >= 5 && data.temp <= 115
-        ? Number(data.temp.toFixed(1))
+    const parseTemp = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 5 && v <= 125
+        ? Number(v.toFixed(1))
         : null;
+
+    const tempVal = parseTemp(data.temp);
+    const lhmCpuTempC = parseTemp(data.lhmTemp);
+    const rawLhmDisks = Array.isArray(data.lhmDiskTemps)
+      ? data.lhmDiskTemps
+      : typeof data.lhmDiskTemps === 'number'
+        ? [data.lhmDiskTemps]
+        : [];
+    const lhmDiskTempsC = rawLhmDisks
+      .map(parseTemp)
+      .filter((v): v is number => v !== null);
+
     const rxMbps =
       typeof data.rxBps === 'number' && Number.isFinite(data.rxBps) && data.rxBps >= 0
         ? Number(((data.rxBps * 8) / 1_000_000).toFixed(2))
@@ -223,16 +271,48 @@ export function parseWindowsSensorJson(rawJson: string): {
       typeof data.txBps === 'number' && Number.isFinite(data.txBps) && data.txBps >= 0
         ? Number(((data.txBps * 8) / 1_000_000).toFixed(2))
         : null;
+
+    const rawDiskList = Array.isArray(data.disks)
+      ? data.disks
+      : data.disks && typeof data.disks === 'object'
+        ? [data.disks]
+        : [];
+    const diskPartitions: DiskPartitionMetric[] = [];
+    for (const d of rawDiskList) {
+      if (!d || typeof d !== 'object') continue;
+      const total = Number(d.total_bytes);
+      const free = Number(d.free_bytes);
+      const used = Number(d.used_bytes);
+      if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || used < 0) continue;
+      const safeFree = Number.isFinite(free) && free >= 0 ? free : Math.max(0, total - used);
+      const pct = Number(Math.min(100, Math.max(0, (used / total) * 100)).toFixed(1));
+      diskPartitions.push({
+        mount: String(d.mount || 'Disco').trim(),
+        fstype: String(d.fstype || 'NTFS').trim(),
+        used_bytes: Math.round(used),
+        free_bytes: Math.round(safeFree),
+        total_bytes: Math.round(total),
+        percent: pct,
+        temp_c: null,
+      });
+    }
+
     return {
-      temperatureC: tempVal,
+      temperatureC: lhmCpuTempC ?? tempVal,
+      lhmCpuTempC,
+      lhmDiskTempsC,
       networkRxMbps: rxMbps,
       networkTxMbps: txMbps,
+      diskPartitions,
     };
   } catch {
     return {
       temperatureC: null,
+      lhmCpuTempC: null,
+      lhmDiskTempsC: [],
       networkRxMbps: null,
       networkTxMbps: null,
+      diskPartitions: [],
     };
   }
 }
@@ -241,22 +321,52 @@ let cachedExtraSensors: {
   temperatureC: number | null;
   networkRxMbps: number | null;
   networkTxMbps: number | null;
+  diskUsedBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  diskPercent: number | null;
+  diskPartitions: DiskPartitionMetric[];
+  telemetrySourceHw: string | null;
   fetchedAt: number;
 } = {
   temperatureC: null,
   networkRxMbps: null,
   networkTxMbps: null,
+  diskUsedBytes: null,
+  diskFreeBytes: null,
+  diskTotalBytes: null,
+  diskPercent: null,
+  diskPartitions: [],
+  telemetrySourceHw: null,
   fetchedAt: 0,
 };
 let extraSensorsInFlight: Promise<void> | null = null;
 const EXTRA_SENSOR_TTL_MS = 3000;
 
-function readWindowsExtraSensors(): Promise<{
-  temperatureC: number | null;
-  networkRxMbps: number | null;
-  networkTxMbps: number | null;
-}> {
+function readWindowsExtraSensors(): Promise<ParsedWindowsSensors> {
   const psScript = `
+$lhmTemp = $null
+$lhmDiskTemps = @()
+try {
+  $lhmSensors = Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Where-Object { $_.SensorType -eq 'Temperature' }
+  $pkg = $null; $tctl = $null; $cores = @()
+  foreach ($s in $lhmSensors) {
+    $v = [double]$s.Value
+    if ($v -lt 5 -or $v -gt 125) { continue }
+    $id = [string]$s.Identifier
+    $nm = [string]$s.Name
+    if ($id -match '/(nvme|hdd|sata|ata|scsi)/') {
+      $lhmDiskTemps += [math]::Round($v, 1)
+    } elseif ($id -match 'cpu') {
+      if ($nm -match 'Package') { $pkg = [math]::Round($v, 1) }
+      elseif ($nm -match 'Tctl|Tdie|CCD1') { if ($null -eq $tctl) { $tctl = [math]::Round($v, 1) } }
+      elseif ($nm -match 'Core') { $cores += $v }
+    }
+  }
+  if ($null -ne $pkg) { $lhmTemp = $pkg }
+  elseif ($null -ne $tctl) { $lhmTemp = $tctl }
+  elseif ($cores.Count -gt 0) { $lhmTemp = [math]::Round(($cores | Measure-Object -Average).Average, 1) }
+} catch {}
 $temp = $null
 try {
   $zones = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue
@@ -281,23 +391,126 @@ try {
     if ($n.BytesSentPersec) { $tx += [double]$n.BytesSentPersec }
   }
 } catch {}
-@{ temp = $temp; rxBps = $rx; txBps = $tx } | ConvertTo-Json -Compress
+$disks = @()
+try {
+  $vols = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue
+  foreach ($d in $vols) {
+    if ($d.Size -and [double]$d.Size -gt 0) {
+      $tot = [int64]$d.Size
+      $free = [int64]$d.FreeSpace
+      $used = [math]::Max([int64]0, [int64]($tot - $free))
+      $disks += @{
+        mount = [string]$d.DeviceID
+        fstype = if ($d.FileSystem) { [string]$d.FileSystem } else { 'NTFS' }
+        used_bytes = $used
+        free_bytes = $free
+        total_bytes = $tot
+        percent = [math]::Round(($used / [double]$tot) * 100.0, 1)
+      }
+    }
+  }
+} catch {}
+@{ temp = $temp; lhmTemp = $lhmTemp; lhmDiskTemps = $lhmDiskTemps; rxBps = $rx; txBps = $tx; disks = $disks } | ConvertTo-Json -Depth 4 -Compress
 `.trim();
 
   return new Promise((resolve) => {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psScript],
-      { timeout: 4000, windowsHide: true, maxBuffer: 32 * 1024 },
+      { timeout: 4500, windowsHide: true, maxBuffer: 128 * 1024 },
       (err, stdout) => {
         if (err || !stdout) {
-          resolve({ temperatureC: null, networkRxMbps: null, networkTxMbps: null });
+          resolve({
+            temperatureC: null,
+            lhmCpuTempC: null,
+            lhmDiskTempsC: [],
+            networkRxMbps: null,
+            networkTxMbps: null,
+            diskPartitions: [],
+          });
           return;
         }
         resolve(parseWindowsSensorJson(stdout));
       },
     );
   });
+}
+
+const PSEUDO_FSTYPES = new Set([
+  'tmpfs',
+  'devtmpfs',
+  'squashfs',
+  'overlay',
+  'proc',
+  'sysfs',
+  'devpts',
+  'cgroup',
+  'cgroup2',
+  'autofs',
+  'mqueue',
+  'hugetlbfs',
+  'debugfs',
+  'tracefs',
+  'fusectl',
+  'pstore',
+  'ramfs',
+  'iso9660',
+  'udf',
+  'cdrom',
+]);
+
+function readPosixDiskPartitions(): Promise<DiskPartitionMetric[]> {
+  return new Promise((resolve) => {
+    execFile(
+      'df',
+      ['-PT', '-B1'],
+      { timeout: 3000, maxBuffer: 128 * 1024 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve([]);
+          return;
+        }
+        const lines = stdout.split(/\r?\n/).slice(1);
+        const partitions: DiskPartitionMetric[] = [];
+        const seenMounts = new Set<string>();
+        for (const line of lines) {
+          const cols = line.trim().split(/\s+/);
+          if (cols.length < 7) continue;
+          const fstype = cols[1].toLowerCase();
+          if (PSEUDO_FSTYPES.has(fstype)) continue;
+          const total = Number(cols[2]);
+          const used = Number(cols[3]);
+          const free = Number(cols[4]);
+          const mount = cols.slice(6).join(' ');
+          if (!mount || seenMounts.has(mount) || !Number.isFinite(total) || total <= 0) continue;
+          seenMounts.add(mount);
+          const safeUsed = Number.isFinite(used) && used >= 0 ? used : Math.max(0, total - Math.max(0, free));
+          const safeFree = Number.isFinite(free) && free >= 0 ? free : Math.max(0, total - safeUsed);
+          partitions.push({
+            mount,
+            fstype: cols[1],
+            used_bytes: Math.round(safeUsed),
+            free_bytes: Math.round(safeFree),
+            total_bytes: Math.round(total),
+            percent: Number(Math.min(100, Math.max(0, (safeUsed / total) * 100)).toFixed(1)),
+            temp_c: null,
+          });
+        }
+        resolve(partitions);
+      },
+    );
+  });
+}
+
+function attachDiskTemps(
+  partitions: DiskPartitionMetric[],
+  diskTemps: number[],
+): DiskPartitionMetric[] {
+  if (diskTemps.length === 0) return partitions;
+  return partitions.map((p, idx) => ({
+    ...p,
+    temp_c: p.temp_c ?? (idx < diskTemps.length ? diskTemps[idx] : null),
+  }));
 }
 
 function readLinuxThermalC(): number | null {
@@ -331,14 +544,66 @@ async function refreshExtraSensorsIfStale(): Promise<void> {
   }
   extraSensorsInFlight = (async () => {
     try {
+      // Camada 1: HTTP JSON do LibreHardwareMonitor (http://127.0.0.1:8085/data.json, timeout 1.5s)
+      const lhmHttp = await queryLibreHardwareMonitorHttp(1500);
+
       if (process.platform === 'win32') {
-        const res = await readWindowsExtraSensors();
-        cachedExtraSensors = { ...res, fetchedAt: Date.now() };
-      } else {
+        const winRes = await readWindowsExtraSensors();
+        const useLhmHttp = lhmHttp.source === 'LibreHardwareMonitor';
+        const useLhmWmi =
+          !useLhmHttp && (winRes.lhmCpuTempC !== null || winRes.lhmDiskTempsC.length > 0);
+
+        const bestCpuTemp =
+          (useLhmHttp ? lhmHttp.cpuTempC : null) ??
+          winRes.lhmCpuTempC ??
+          winRes.temperatureC;
+        const bestDiskTemps =
+          useLhmHttp && lhmHttp.diskTempsC.length > 0
+            ? lhmHttp.diskTempsC
+            : winRes.lhmDiskTempsC;
+        const partitionsWithTemp = attachDiskTemps(winRes.diskPartitions, bestDiskTemps);
+        const consolidated = consolidateDiskMetrics(partitionsWithTemp);
+        const hwSource =
+          useLhmHttp || useLhmWmi
+            ? 'LibreHardwareMonitor'
+            : bestCpuTemp !== null || consolidated.diskTotalBytes !== null
+              ? 'windows_wmi'
+              : null;
+
         cachedExtraSensors = {
-          temperatureC: readLinuxThermalC(),
+          temperatureC: bestCpuTemp,
+          networkRxMbps: winRes.networkRxMbps,
+          networkTxMbps: winRes.networkTxMbps,
+          diskUsedBytes: consolidated.diskUsedBytes,
+          diskFreeBytes: consolidated.diskFreeBytes,
+          diskTotalBytes: consolidated.diskTotalBytes,
+          diskPercent: consolidated.diskPercent,
+          diskPartitions: consolidated.diskPartitions,
+          telemetrySourceHw: hwSource,
+          fetchedAt: Date.now(),
+        };
+      } else {
+        const posixPartitions = await readPosixDiskPartitions();
+        const partitionsWithTemp = attachDiskTemps(posixPartitions, lhmHttp.diskTempsC);
+        const consolidated = consolidateDiskMetrics(partitionsWithTemp);
+        const bestCpuTemp = lhmHttp.cpuTempC ?? readLinuxThermalC();
+        const hwSource =
+          lhmHttp.source === 'LibreHardwareMonitor'
+            ? 'LibreHardwareMonitor'
+            : bestCpuTemp !== null || consolidated.diskTotalBytes !== null
+              ? 'os_native'
+              : null;
+
+        cachedExtraSensors = {
+          temperatureC: bestCpuTemp,
           networkRxMbps: null,
           networkTxMbps: null,
+          diskUsedBytes: consolidated.diskUsedBytes,
+          diskFreeBytes: consolidated.diskFreeBytes,
+          diskTotalBytes: consolidated.diskTotalBytes,
+          diskPercent: consolidated.diskPercent,
+          diskPartitions: consolidated.diskPartitions,
+          telemetrySourceHw: hwSource,
           fetchedAt: Date.now(),
         };
       }
@@ -376,5 +641,11 @@ export async function collectLocalHostTelemetry(): Promise<LocalHostTelemetry> {
     temperatureC: cachedExtraSensors.temperatureC,
     networkRxMbps: cachedExtraSensors.networkRxMbps,
     networkTxMbps: cachedExtraSensors.networkTxMbps,
+    diskUsedBytes: cachedExtraSensors.diskUsedBytes,
+    diskFreeBytes: cachedExtraSensors.diskFreeBytes,
+    diskTotalBytes: cachedExtraSensors.diskTotalBytes,
+    diskPercent: cachedExtraSensors.diskPercent,
+    diskPartitions: cachedExtraSensors.diskPartitions,
+    telemetrySourceHw: cachedExtraSensors.telemetrySourceHw,
   };
 }

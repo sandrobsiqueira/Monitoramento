@@ -1,13 +1,20 @@
 import type {
   ActiveScreenAlert,
+  DiskPartitionMetric,
   FailureEventType,
+  MachineHardwareSnapshot,
   MonitoringMode,
   NetworkAsset,
   SnmpRuntimeStatus,
   TelemetryPoint,
   TelemetrySource,
 } from '../types/models';
-import { evaluateAssetStatus, resolveMonitoringMode } from '../utils/validation';
+import {
+  evaluateAssetStatus,
+  normalizeDiskMountLabel,
+  resolveMonitoringMode,
+} from '../utils/validation';
+import { consolidateDiskMetrics } from './hardwareMonitor';
 import { db, mapAssetRow, type RawAssetRow } from './db';
 import {
   dispatchEmailNotification,
@@ -30,12 +37,21 @@ const REMOTE_TELEMETRY_TTL_MS = 30_000;
 
 export interface RemoteTelemetryPayload {
   ip_address?: string;
+  mac_address?: string | null;
+  hostname?: string | null;
   asset_id?: number;
   cpu_usage?: number | null;
   memory_usage?: number | null;
   temperature_c?: number | null;
   network_rx_mbps?: number | null;
   network_tx_mbps?: number | null;
+  disk_used_bytes?: number | null;
+  disk_free_bytes?: number | null;
+  disk_total_bytes?: number | null;
+  disk_percent?: number | null;
+  disk_partitions?: unknown;
+  telemetry_source_hw?: string | null;
+  hardware_snapshot?: unknown;
 }
 
 interface StoredRemoteTelemetry {
@@ -44,6 +60,12 @@ interface StoredRemoteTelemetry {
   temperatureC: number | null;
   networkRxMbps: number | null;
   networkTxMbps: number | null;
+  diskUsedBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  diskPercent: number | null;
+  diskPartitions: DiskPartitionMetric[];
+  telemetrySourceHw: string | null;
   receivedAt: number;
 }
 
@@ -63,6 +85,7 @@ interface RuntimeState {
   openIncidentByAsset: Map<number, number>;
   lastSampledMsByAsset: Map<number, number>;
   remoteTelemetryByAsset: Map<number, StoredRemoteTelemetry>;
+  remoteHardwareByAsset: Map<number, { snapshot: MachineHardwareSnapshot; receivedAt: number }>;
   snmpRuntimeByAsset: Map<number, SnmpRuntimeState>;
   inFlightAssetIds: Set<number>;
   engineRunning: boolean;
@@ -77,6 +100,7 @@ const state: RuntimeState = {
   openIncidentByAsset: new Map(),
   lastSampledMsByAsset: new Map(),
   remoteTelemetryByAsset: new Map(),
+  remoteHardwareByAsset: new Map(),
   snmpRuntimeByAsset: new Map(),
   inFlightAssetIds: new Set(),
   engineRunning: true,
@@ -270,6 +294,12 @@ async function sampleAsset(
     let nextTemp: number | null = null;
     let nextRx: number | null = null;
     let nextTx: number | null = null;
+    let nextDiskUsed: number | null = null;
+    let nextDiskFree: number | null = null;
+    let nextDiskTotal: number | null = null;
+    let nextDiskPct: number | null = null;
+    let nextDiskPartitions: DiskPartitionMetric[] = [];
+    let nextTelemetrySourceHw: string | null = null;
     let telemetrySource: TelemetrySource = 'ping';
     let snmpFailedThisCycle = false;
     let snmpErrorMsg: string | null = null;
@@ -292,6 +322,12 @@ async function sampleAsset(
           nextTemp = snmpData.temperatureC;
           nextRx = snmpData.networkRxMbps;
           nextTx = snmpData.networkTxMbps;
+          nextDiskUsed = snmpData.diskUsedBytes;
+          nextDiskFree = snmpData.diskFreeBytes;
+          nextDiskTotal = snmpData.diskTotalBytes;
+          nextDiskPct = snmpData.diskPercent;
+          nextDiskPartitions = snmpData.diskPartitions;
+          nextTelemetrySourceHw = 'SNMP';
           state.snmpRuntimeByAsset.set(freshAsset.id, {
             status: 'ok',
             vendor: snmpData.vendor,
@@ -320,6 +356,12 @@ async function sampleAsset(
           nextTemp = localStats.temperatureC;
           nextRx = localStats.networkRxMbps;
           nextTx = localStats.networkTxMbps;
+          nextDiskUsed = localStats.diskUsedBytes;
+          nextDiskFree = localStats.diskFreeBytes;
+          nextDiskTotal = localStats.diskTotalBytes;
+          nextDiskPct = localStats.diskPercent;
+          nextDiskPartitions = localStats.diskPartitions;
+          nextTelemetrySourceHw = localStats.telemetrySourceHw;
           telemetrySource = 'local';
         } else {
           const remote = state.remoteTelemetryByAsset.get(freshAsset.id);
@@ -329,6 +371,12 @@ async function sampleAsset(
             nextTemp = remote.temperatureC;
             nextRx = remote.networkRxMbps;
             nextTx = remote.networkTxMbps;
+            nextDiskUsed = remote.diskUsedBytes;
+            nextDiskFree = remote.diskFreeBytes;
+            nextDiskTotal = remote.diskTotalBytes;
+            nextDiskPct = remote.diskPercent;
+            nextDiskPartitions = remote.diskPartitions;
+            nextTelemetrySourceHw = remote.telemetrySourceHw;
             telemetrySource = 'agente';
           } else if (remote) {
             clientFailedThisCycle = true;
@@ -585,6 +633,9 @@ async function sampleAsset(
       }
     }
 
+    const diskPartitionsJson =
+      nextDiskPartitions.length > 0 ? JSON.stringify(nextDiskPartitions) : null;
+
     db.prepare(
       `UPDATE network_assets
        SET status = ?,
@@ -594,6 +645,12 @@ async function sampleAsset(
            temperature_c = ?,
            network_rx_mbps = ?,
            network_tx_mbps = ?,
+           disk_percent = ?,
+           disk_used_bytes = ?,
+           disk_free_bytes = ?,
+           disk_total_bytes = ?,
+           disk_partitions_json = ?,
+           telemetry_source_hw = ?,
            packet_loss_pct = ?,
            downtime_started_at = ?,
            last_checked_at = ?
@@ -606,6 +663,12 @@ async function sampleAsset(
       nextTemp,
       nextRx,
       nextTx,
+      nextDiskPct,
+      nextDiskUsed,
+      nextDiskFree,
+      nextDiskTotal,
+      diskPartitionsJson,
+      nextTelemetrySourceHw,
       packetLossPct,
       downtimeStartedAt,
       nowIso,
@@ -621,6 +684,7 @@ async function sampleAsset(
       temperature_c: nextTemp,
       network_rx_mbps: nextRx,
       network_tx_mbps: nextTx,
+      disk_percent: nextDiskPct,
       status: evaluation.status,
     });
 
@@ -732,6 +796,13 @@ export function getAssetHistory(assetId: number): TelemetryPoint[] {
   return state.historyByAsset.get(assetId) ?? [];
 }
 
+export function getRemoteHardwareSnapshot(assetId: number): MachineHardwareSnapshot | null {
+  const entry = state.remoteHardwareByAsset.get(assetId);
+  if (!entry) return null;
+  if (Date.now() - entry.receivedAt > 120_000) return null;
+  return entry.snapshot;
+}
+
 export function getActiveScreenAlerts(): ActiveScreenAlert[] {
   return Array.from(state.activeAlerts.values());
 }
@@ -747,6 +818,7 @@ export function clearAssetRuntime(assetId: number): void {
   state.openIncidentByAsset.delete(assetId);
   state.lastSampledMsByAsset.delete(assetId);
   state.remoteTelemetryByAsset.delete(assetId);
+  state.remoteHardwareByAsset.delete(assetId);
   state.snmpRuntimeByAsset.delete(assetId);
   clearSnmpTrafficBaseline(assetId);
 }
@@ -758,21 +830,115 @@ function sanitizeMetric(val: unknown, min: number, max: number): number | null {
   return Number(n.toFixed(2));
 }
 
+function sanitizeBytes(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
+}
+
+function sanitizeDiskPartitions(raw: unknown): DiskPartitionMetric[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DiskPartitionMetric[] = [];
+  for (const item of raw.slice(0, 32)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const total = sanitizeBytes(obj.total_bytes);
+    const used = sanitizeBytes(obj.used_bytes);
+    if (total === null || total <= 0 || used === null) continue;
+    const free = sanitizeBytes(obj.free_bytes) ?? Math.max(0, total - used);
+    const pct =
+      sanitizeMetric(obj.percent, 0, 100) ??
+      Number(Math.min(100, Math.max(0, (used / total) * 100)).toFixed(1));
+    const tempC = sanitizeMetric(obj.temp_c, 5, 125);
+    out.push({
+      mount: normalizeDiskMountLabel(String(obj.mount ?? 'Disco')),
+      fstype: String(obj.fstype ?? '').trim().slice(0, 32) || 'FS',
+      used_bytes: Math.min(total, used),
+      free_bytes: Math.min(total, free),
+      total_bytes: total,
+      percent: pct,
+      temp_c: tempC,
+    });
+  }
+  return out;
+}
+
+function normalizeMacForMatch(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase().replace(/-/g, ':');
+  if (/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return null;
+}
+
 export async function ingestRemoteTelemetry(
   payload: RemoteTelemetryPayload,
 ): Promise<NetworkAsset | null> {
   let row: RawAssetRow | undefined;
+  const incomingIp = payload.ip_address?.trim() || '';
+  const incomingMac = normalizeMacForMatch(payload.mac_address);
+  const incomingHost = payload.hostname?.trim() || '';
+
   if (Number.isInteger(payload.asset_id) && (payload.asset_id ?? 0) > 0) {
     row = db
       .prepare('SELECT * FROM network_assets WHERE id = ?')
       .get(payload.asset_id) as RawAssetRow | undefined;
-  } else if (payload.ip_address && payload.ip_address.trim()) {
+  }
+
+  // Conciliação por MAC Address (evita perda de vínculo caso o DHCP altere o IP)
+  if (!row && incomingMac) {
+    row = db
+      .prepare(`SELECT * FROM network_assets WHERE upper(replace(mac_address, '-', ':')) = ? LIMIT 1`)
+      .get(incomingMac) as RawAssetRow | undefined;
+    if (row && incomingIp && row.ip_address !== incomingIp && !incomingIp.startsWith('127.')) {
+      db.prepare('UPDATE network_assets SET ip_address = ? WHERE id = ?').run(incomingIp, row.id);
+      row = { ...row, ip_address: incomingIp };
+    }
+  }
+
+  // Conciliação por IP
+  if (!row && incomingIp) {
     row = db
       .prepare('SELECT * FROM network_assets WHERE ip_address = ? LIMIT 1')
-      .get(payload.ip_address.trim()) as RawAssetRow | undefined;
+      .get(incomingIp) as RawAssetRow | undefined;
+    if (row && incomingMac && !row.mac_address) {
+      db.prepare('UPDATE network_assets SET mac_address = ? WHERE id = ?').run(incomingMac, row.id);
+      row = { ...row, mac_address: incomingMac };
+    }
+  }
+
+  // Fallback por Hostname (nome cadastrado)
+  if (!row && incomingHost) {
+    row = db
+      .prepare('SELECT * FROM network_assets WHERE lower(name) = lower(?) LIMIT 1')
+      .get(incomingHost) as RawAssetRow | undefined;
   }
 
   if (!row) return null;
+
+  const partitions = sanitizeDiskPartitions(payload.disk_partitions);
+  const consolidated = consolidateDiskMetrics(partitions);
+
+  const diskTotalBytes = sanitizeBytes(payload.disk_total_bytes) ?? consolidated.diskTotalBytes;
+  const diskUsedBytes = sanitizeBytes(payload.disk_used_bytes) ?? consolidated.diskUsedBytes;
+  const diskFreeBytes =
+    sanitizeBytes(payload.disk_free_bytes) ??
+    consolidated.diskFreeBytes ??
+    (diskTotalBytes !== null && diskUsedBytes !== null
+      ? Math.max(0, diskTotalBytes - diskUsedBytes)
+      : null);
+  const diskPercent =
+    sanitizeMetric(payload.disk_percent, 0, 100) ??
+    consolidated.diskPercent ??
+    (diskTotalBytes && diskTotalBytes > 0 && diskUsedBytes !== null
+      ? Number(Math.min(100, Math.max(0, (diskUsedBytes / diskTotalBytes) * 100)).toFixed(1))
+      : null);
+  const rawHwSource =
+    typeof payload.telemetry_source_hw === 'string' && payload.telemetry_source_hw.trim()
+      ? payload.telemetry_source_hw.trim().slice(0, 48)
+      : null;
 
   state.remoteTelemetryByAsset.set(row.id, {
     cpuUsage: sanitizeMetric(payload.cpu_usage, 0, 100),
@@ -780,8 +946,40 @@ export async function ingestRemoteTelemetry(
     temperatureC: sanitizeMetric(payload.temperature_c, 0, 130),
     networkRxMbps: sanitizeMetric(payload.network_rx_mbps, 0, 100_000),
     networkTxMbps: sanitizeMetric(payload.network_tx_mbps, 0, 100_000),
+    diskUsedBytes,
+    diskFreeBytes,
+    diskTotalBytes,
+    diskPercent,
+    diskPartitions: partitions,
+    telemetrySourceHw: rawHwSource,
     receivedAt: Date.now(),
   });
+
+  if (payload.hardware_snapshot && typeof payload.hardware_snapshot === 'object') {
+    const rawSnap = payload.hardware_snapshot as Partial<MachineHardwareSnapshot>;
+    if (rawSnap.cpu && rawSnap.memory && rawSnap.disks && Array.isArray(rawSnap.all_sensors)) {
+      state.remoteHardwareByAsset.set(row.id, {
+        snapshot: {
+          ...(rawSnap as MachineHardwareSnapshot),
+          host: {
+            ...(rawSnap.host ?? {
+              hostname: row.name,
+              os: 'Host Remoto (System Monitor)',
+              platform: 'win32',
+              arch: 'x64',
+              uptime_sec: 0,
+              collected_at: new Date().toISOString(),
+            }),
+            ativo_id: row.id,
+            ativo_nome: row.name,
+            is_remote: true,
+          },
+          history: [],
+        },
+        receivedAt: Date.now(),
+      });
+    }
+  }
 
   return sampleAsset(row, { isManual: true });
 }

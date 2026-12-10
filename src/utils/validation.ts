@@ -498,3 +498,37 @@ export function escapeCsvCell(value: string | number | boolean | null | undefine
   const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
 }
+
+const BYTES_PER_GB = 1024 ** 3;
+const BYTES_PER_TB = 1024 ** 4;
+
+/**
+ * Formata tamanho de armazenamento automaticamente em GB ou TB:
+ * - Abaixo de 1024 GB (1 TB): exibe em GB (ex.: "428.5 GB")
+ * - Igual ou acima de 1024 GB: converte e exibe em TB (ex.: "1.82 TB")
+ */
+export function formatStorageSize(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+    return '—';
+  }
+  if (bytes >= BYTES_PER_TB) {
+    return `${(bytes / BYTES_PER_TB).toFixed(2)} TB`;
+  }
+  return `${(bytes / BYTES_PER_GB).toFixed(1)} GB`;
+}
+
+/**
+ * Normaliza rótulos de ponto de montagem vindos de SNMP hrStorageDescr ou SO
+ * (ex.: "C:\\ Label:Windows  Serial Number 1a2b3c" -> "C:").
+ */
+export function normalizeDiskMountLabel(raw: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return 'Disco';
+  const winDrive = /^([A-Za-z]:)[\\/]?/.exec(trimmed);
+  if (winDrive) {
+    return winDrive[1].toUpperCase();
+  }
+  // Remove sufixos extras em rótulos SNMP de alguns agentes
+  const cleanPosix = trimmed.split(/\s+Label:/i)[0].trim();
+  return cleanPosix.slice(0, 32) || trimmed.slice(0, 32);
+}

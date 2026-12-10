@@ -11,7 +11,9 @@ import { api, setApiToken } from './services/api';
 import { canManageAssets, canManageUsers } from './utils/validation';
 import { AuthScreen } from './components/AuthScreen';
 import { AppShell, type AppSection } from './components/AppShell';
+import { SystemMonitorShell } from './components/SystemMonitorShell';
 import { MonitoringView } from './components/MonitoringView';
+import { MachineHardwareView } from './components/MachineHardwareView';
 import { DiscoveryInventoryView } from './components/DiscoveryInventoryView';
 import { AssetGroupsView } from './components/AssetGroupsView';
 import { AssetDetailDrawer } from './components/AssetDetailDrawer';
@@ -26,6 +28,7 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [isAgentShellMode, setIsAgentShellMode] = useState(false);
   const [user, setUser] = useState<UserRecord | null>(null);
 
   const [section, setSection] = useState<AppSection>('monitoring');
@@ -45,6 +48,20 @@ export default function App() {
       const status = await api.getAuthStatus();
       setNeedsAdminSetup(status.needsAdminSetup);
       setSmtpConfigured(status.smtpConfigured);
+
+      // Modo Cliente (NETPULSE_MODE=agent): elimina login automaticamente em loopback/LAN privada (RFC 1918)
+      if (status.appMode === 'agent' && status.autoAuthEligible) {
+        try {
+          const agentSession = await api.getAgentSession();
+          setApiToken(agentSession.token);
+          setUser(agentSession.user);
+        } catch {
+          // Mesmo se o token falhar, requireAuth no backend libera loopback/RFC 1918 no modo agent
+        }
+        setIsAgentShellMode(true);
+      } else {
+        setIsAgentShellMode(false);
+      }
     } finally {
       setBooting(false);
     }
@@ -78,7 +95,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || isAgentShellMode) return;
     setSnapshotLoading(true);
     void fetchSnapshot();
     void fetchGroups();
@@ -86,7 +103,7 @@ export default function App() {
       void fetchSnapshot();
     }, 3000);
     return () => clearInterval(timer);
-  }, [user, fetchSnapshot, fetchGroups]);
+  }, [user, isAgentShellMode, fetchSnapshot, fetchGroups]);
 
   function handleAuthenticated(session: AuthSessionResponse) {
     setApiToken(session.token);
@@ -116,6 +133,10 @@ export default function App() {
         <p className="text-sm text-slate-600">Inicializando NetPulse Local...</p>
       </div>
     );
+  }
+
+  if (isAgentShellMode) {
+    return <SystemMonitorShell theme={theme} onToggleTheme={toggleTheme} />;
   }
 
   if (!user) {
@@ -236,6 +257,10 @@ export default function App() {
           onSelectAsset={(asset) => setSelectedAssetId(asset.id)}
           onGoToAssets={() => handleSelectSection('assets')}
         />
+      )}
+
+      {section === 'hardware' && (
+        <MachineHardwareView theme={theme} assets={snapshot?.assets ?? []} />
       )}
 
       {section === 'inventory' && (

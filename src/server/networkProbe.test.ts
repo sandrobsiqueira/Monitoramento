@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isLocalHostTarget, parsePingOutput, parseWindowsSensorJson } from './networkProbe';
+import { consolidateDiskMetrics, parseLibreHardwareMonitorJson } from './hardwareMonitor';
+import { formatStorageSize, normalizeDiskMountLabel } from '../utils/validation';
 
 test('parsePingOutput parses Windows PT-BR reachable sub-millisecond reply', () => {
   const output = `
@@ -99,4 +101,106 @@ test('parseWindowsSensorJson parses temperature and converts bytes/sec to Mbps',
   assert.equal(invalidTemp.temperatureC, null);
   assert.equal(invalidTemp.networkRxMbps, 0);
   assert.equal(invalidTemp.networkTxMbps, 0);
+});
+
+test('formatStorageSize switches automatically between GB and TB at 1024 GB', () => {
+  const GiB = 1024 ** 3;
+  assert.equal(formatStorageSize(null), '—');
+  assert.equal(formatStorageSize(428.5 * GiB), '428.5 GB');
+  assert.equal(formatStorageSize(1024 * GiB), '1.00 TB');
+  assert.equal(formatStorageSize(1.82 * 1024 * GiB), '1.82 TB');
+});
+
+test('normalizeDiskMountLabel cleans Windows SNMP labels and preserves POSIX paths', () => {
+  assert.equal(normalizeDiskMountLabel('C:\\ Label:Sistema  Serial Number 1a2b3c4d'), 'C:');
+  assert.equal(normalizeDiskMountLabel('d:/'), 'D:');
+  assert.equal(normalizeDiskMountLabel('/var/lib/docker'), '/var/lib/docker');
+});
+
+test('parseLibreHardwareMonitorJson extracts CPU Package/Tctl/Core and Storage SMART temperatures', () => {
+  const sampleTree = {
+    Text: 'Sensor',
+    Children: [
+      {
+        Text: 'SRV-PROD-01',
+        Children: [
+          {
+            Text: 'Intel Core i7-13700K',
+            ImageURL: 'images_icon/cpu.png',
+            Children: [
+              {
+                Text: 'Temperatures',
+                Children: [
+                  { Text: 'CPU Core #1', Value: '52,0 °C' },
+                  { Text: 'CPU Core #2', Value: '56,0 °C' },
+                  { Text: 'CPU Package', Value: '61,5 °C' },
+                ],
+              },
+            ],
+          },
+          {
+            Text: 'Samsung SSD 980 PRO 1TB',
+            ImageURL: 'images_icon/hdd.png',
+            Children: [
+              {
+                Text: 'Temperatures',
+                Children: [{ Text: 'Temperature', Value: '39,0 °C' }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const parsed = parseLibreHardwareMonitorJson(sampleTree);
+  assert.equal(parsed.source, 'LibreHardwareMonitor');
+  assert.equal(parsed.cpuTempC, 61.5);
+  assert.deepEqual(parsed.diskTempsC, [39]);
+
+  // Fallback para média dos núcleos quando não houver Package nem Tctl
+  const coresOnlyTree = {
+    Text: 'AMD Ryzen 7',
+    ImageURL: 'images_icon/cpu.png',
+    Children: [
+      {
+        Text: 'Temperatures',
+        Children: [
+          { Text: 'CPU Core #1', Value: '50.0 °C' },
+          { Text: 'CPU Core #2', Value: '60.0 °C' },
+        ],
+      },
+    ],
+  };
+  const parsedCores = parseLibreHardwareMonitorJson(coresOnlyTree);
+  assert.equal(parsedCores.cpuTempC, 55);
+});
+
+test('consolidateDiskMetrics aggregates partitions accurately', () => {
+  const GiB = 1024 ** 3;
+  const summary = consolidateDiskMetrics([
+    {
+      mount: 'C:',
+      fstype: 'NTFS',
+      used_bytes: 300 * GiB,
+      free_bytes: 200 * GiB,
+      total_bytes: 500 * GiB,
+      percent: 60,
+      temp_c: 38,
+    },
+    {
+      mount: 'D:',
+      fstype: 'NTFS',
+      used_bytes: 500 * GiB,
+      free_bytes: 500 * GiB,
+      total_bytes: 1000 * GiB,
+      percent: 50,
+      temp_c: 35,
+    },
+  ]);
+  assert.equal(summary.diskTotalBytes, 1500 * GiB);
+  assert.equal(summary.diskUsedBytes, 800 * GiB);
+  assert.equal(summary.diskFreeBytes, 700 * GiB);
+  assert.equal(summary.diskPercent, 53.3);
+  assert.equal(summary.diskPartitions.length, 2);
 });

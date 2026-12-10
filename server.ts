@@ -53,6 +53,25 @@ import {
 } from './src/server/scanFavoriteService';
 import { collectSnmpTelemetry } from './src/server/snmpClient';
 import {
+  getMachineHardwareSnapshot,
+  startMachineHardwareSampler,
+} from './src/server/machineHardwareService';
+import {
+  extractRequestClientIp,
+  getAppMode,
+  getDefaultPortForMode,
+  getSyntheticAgentUser,
+  isAgentMode,
+  isLoopbackOrPrivateLanIp,
+} from './src/server/agentMode';
+import {
+  getAgentConfigAndStatus,
+  saveAgentConfig,
+  startAgentTelemetryForwarder,
+  testAgentServerConnection,
+} from './src/server/agentForwarder';
+import { startLhmWatchdog } from './src/server/lhmWatchdog';
+import {
   getPublicSmtpSettings,
   normalizeSmtpSecurity,
   retryOutboxEmail,
@@ -101,11 +120,13 @@ interface AuthenticatedRequest extends Request {
 }
 
 initDatabase();
-startMonitoringEngine();
+if (!isAgentMode()) {
+  startMonitoringEngine();
+}
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '256kb' }));
+app.use(express.json({ limit: '2mb' }));
 
 function getAdminCount(): number {
   const row = db
@@ -120,6 +141,13 @@ function getConfiguredEnvAdminPasscode(): string | null {
 }
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  // No modo cliente (NETPULSE_MODE=agent), autentica automaticamente requisições vindas de loopback ou LAN privada (RFC 1918)
+  if (isAgentMode() && isLoopbackOrPrivateLanIp(extractRequestClientIp(req))) {
+    req.authUser = getSyntheticAgentUser();
+    next();
+    return;
+  }
+
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Autenticação necessária.' });
@@ -160,13 +188,40 @@ function requireRoles(...roles: UserRole[]) {
 
 // ---------- AUTH ROUTES ----------
 
-app.get('/api/auth/status', (_req: Request, res: Response) => {
+app.get('/api/auth/status', (req: Request, res: Response) => {
   const envPass = getConfiguredEnvAdminPasscode();
   const needsAdminSetup = !envPass && getAdminCount() === 0;
+  const appMode = getAppMode();
+  const autoAuthEligible =
+    appMode === 'agent' && isLoopbackOrPrivateLanIp(extractRequestClientIp(req));
   res.json({
-    needsAdminSetup,
+    needsAdminSetup: appMode === 'agent' ? false : needsAdminSetup,
     smtpConfigured: isSmtpConfigured(),
+    appMode,
+    autoAuthEligible,
+    defaultPort: getDefaultPortForMode(),
   });
+});
+
+app.get('/api/auth/agent-session', (req: Request, res: Response) => {
+  if (!isAgentMode()) {
+    res.status(404).json({ error: 'Modo agente não está ativo neste servidor.' });
+    return;
+  }
+  const clientIp = extractRequestClientIp(req);
+  if (!isLoopbackOrPrivateLanIp(clientIp)) {
+    res.status(403).json({
+      error: 'Acesso automático do System Monitor permitido apenas para loopback ou LAN privada (RFC 1918).',
+    });
+    return;
+  }
+  const user = getSyntheticAgentUser();
+  const token = signSessionToken({
+    uid: user.id,
+    login_id: user.login_id,
+    role: user.role,
+  });
+  res.json({ token, user });
 });
 
 app.post('/api/auth/bootstrap-admin', (req: Request, res: Response) => {
@@ -1133,6 +1188,11 @@ app.post(
       temperature_c: result.temperatureC,
       network_rx_mbps: result.networkRxMbps,
       network_tx_mbps: result.networkTxMbps,
+      disk_percent: result.diskPercent,
+      disk_used_bytes: result.diskUsedBytes,
+      disk_free_bytes: result.diskFreeBytes,
+      disk_total_bytes: result.diskTotalBytes,
+      disk_partitions: result.diskPartitions,
       active_interfaces: result.activeInterfaces,
     });
   },
@@ -1194,11 +1254,21 @@ app.post('/api/telemetry/ingest', async (req: Request, res: Response) => {
   const updated = await ingestRemoteTelemetry({
     asset_id: body.asset_id !== undefined ? Number(body.asset_id) : undefined,
     ip_address: targetIp,
+    mac_address: typeof body.mac_address === 'string' ? body.mac_address.trim() : null,
+    hostname: typeof body.hostname === 'string' ? body.hostname.trim() : null,
     cpu_usage: body.cpu_usage,
     memory_usage: body.memory_usage,
     temperature_c: body.temperature_c,
     network_rx_mbps: body.network_rx_mbps,
     network_tx_mbps: body.network_tx_mbps,
+    disk_used_bytes: body.disk_used_bytes,
+    disk_free_bytes: body.disk_free_bytes,
+    disk_total_bytes: body.disk_total_bytes,
+    disk_percent: body.disk_percent,
+    disk_partitions: body.disk_partitions,
+    telemetry_source_hw:
+      typeof body.telemetry_source_hw === 'string' ? body.telemetry_source_hw : null,
+    hardware_snapshot: body.hardware_snapshot,
   });
 
   if (!updated) {
@@ -2025,10 +2095,83 @@ app.get('/api/audit', requireAuth, (req: AuthenticatedRequest, res: Response) =>
   res.json(result);
 });
 
+// ---------- HARDWARE DA MÁQUINA (TELEMETRIA PROFUNDA EM TEMPO REAL) ----------
+
+app.get('/api/hardware/maquina', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawAtivoId = req.query.ativo_id;
+    const ativoId =
+      typeof rawAtivoId === 'string' && rawAtivoId.trim() !== ''
+        ? Number(rawAtivoId)
+        : null;
+    if (ativoId !== null && (!Number.isInteger(ativoId) || ativoId <= 0)) {
+      res.status(400).json({ error: 'Parâmetro ativo_id inválido.' });
+      return;
+    }
+    const snapshot = await getMachineHardwareSnapshot(ativoId);
+    res.json(snapshot);
+  } catch (err: unknown) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao coletar telemetria de hardware da máquina.',
+    });
+  }
+});
+
+// ---------- SYSTEM MONITOR (CONFIGURAÇÃO LOCAL DO AGENTE & ENVIO DE TELEMETRIA) ----------
+
+app.get('/api/agent/config', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json(getAgentConfigAndStatus());
+});
+
+app.put('/api/agent/config', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const body = req.body ?? {};
+  const result = saveAgentConfig({
+    enabled: body.enabled !== undefined ? Boolean(body.enabled) : true,
+    protocol: body.protocol === 'https' ? 'https' : 'http',
+    server_host: String(body.server_host ?? ''),
+    server_port: Number(body.server_port ?? 3000),
+    api_key: typeof body.api_key === 'string' ? body.api_key : undefined,
+    clear_api_key: Boolean(body.clear_api_key),
+    interval_sec: Number(body.interval_sec ?? 5),
+    asset_id:
+      body.asset_id !== undefined && body.asset_id !== null && body.asset_id !== ''
+        ? Number(body.asset_id)
+        : null,
+  });
+  if (result.error) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json(result.response);
+});
+
+app.post('/api/agent/test-connection', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const body = req.body && Object.keys(req.body).length > 0 ? req.body : undefined;
+  const result = await testAgentServerConnection(
+    body
+      ? {
+          protocol: body.protocol === 'https' ? 'https' : body.protocol === 'http' ? 'http' : undefined,
+          server_host: typeof body.server_host === 'string' ? body.server_host : undefined,
+          server_port: body.server_port !== undefined ? Number(body.server_port) : undefined,
+          api_key: typeof body.api_key === 'string' ? body.api_key : undefined,
+          clear_api_key: Boolean(body.clear_api_key),
+          asset_id:
+            body.asset_id !== undefined && body.asset_id !== null && body.asset_id !== ''
+              ? Number(body.asset_id)
+              : null,
+        }
+      : undefined,
+  );
+  res.status(result.ok ? 200 : 200).json(result);
+});
+
 // ---------- VITE / STATIC FRONTEND ----------
 
 async function startServer(): Promise<void> {
-  const PORT = Number(process.env.PORT || 3000);
+  const PORT = Number(process.env.PORT || getDefaultPortForMode());
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
@@ -2054,7 +2197,13 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`NetPulse Local rodando em http://0.0.0.0:${PORT}`);
+    const modeLabel = isAgentMode() ? 'System Monitor (Agente Cliente)' : 'NetPulse Local (Servidor)';
+    console.log(`${modeLabel} rodando em http://0.0.0.0:${PORT}`);
+    startMachineHardwareSampler();
+    if (isAgentMode()) {
+      startLhmWatchdog();
+      startAgentTelemetryForwarder();
+    }
   });
 }
 

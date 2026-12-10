@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  Cpu,
   Database,
   Layers,
   LogOut,
@@ -22,7 +23,15 @@ import pkg from '../../package.json';
 const APP_VERSION = pkg.version;
 const CURRENT_YEAR = new Date().getFullYear();
 
-export type AppSection = 'monitoring' | 'inventory' | 'groups' | 'assets' | 'users' | 'logs' | 'settings';
+export type AppSection =
+  | 'monitoring'
+  | 'hardware'
+  | 'inventory'
+  | 'groups'
+  | 'assets'
+  | 'users'
+  | 'logs'
+  | 'settings';
 
 interface AppShellProps {
   user: UserRecord;
@@ -45,6 +54,7 @@ interface NavItem {
 
 const SECTION_TITLES: Record<AppSection, string> = {
   monitoring: 'Monitoramento em Tempo Real',
+  hardware: 'Hardware da Máquina',
   inventory: 'Descoberta ARP & Inventário',
   groups: 'Grupos de Ativos de Rede',
   assets: 'Cadastro de Ativo de Rede',
@@ -72,6 +82,12 @@ export function AppShell({
       id: 'monitoring',
       label: 'Monitoramento',
       icon: Activity,
+      visible: true,
+    },
+    {
+      id: 'hardware',
+      label: 'Hardware da Máquina',
+      icon: Cpu,
       visible: true,
     },
     {

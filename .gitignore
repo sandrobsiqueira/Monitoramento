@@ -9,4 +9,7 @@ coverage/
 .env*
 !.env.example
 .data/
+data/
 netpulse_local.py
+tools/LibreHardwareMonitor/
+libs/*.dll

@@ -10,13 +10,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { X } from 'lucide-react';
+import { Cpu, Database, Thermometer, X } from 'lucide-react';
 import type { IncidentLog, NetworkAsset, TelemetryPoint } from '../types/models';
 import type { ThemeMode } from '../hooks/useTheme';
 import { api } from '../services/api';
 import {
   alertModeLabel,
   formatDuration,
+  formatStorageSize,
   monitoringModeLabel,
   resolveMonitoringMode,
   statusLabel,
@@ -29,9 +30,14 @@ interface AssetDetailDrawerProps {
 }
 
 export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerProps) {
+  const [liveAsset, setLiveAsset] = useState<NetworkAsset | null>(asset);
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
   const [logs, setLogs] = useState<IncidentLog[]>([]);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLiveAsset(asset);
+  }, [asset]);
 
   const isDark = theme === 'dark';
   const gridStroke = isDark ? '#334155' : '#e2e8f0';
@@ -53,6 +59,7 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
       try {
         const res = await api.getAssetHistory(asset.id);
         if (!active) return;
+        setLiveAsset(res.asset);
         setHistory(res.history);
         setLogs(res.logs);
       } catch {
@@ -72,12 +79,28 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
 
   if (!asset) return null;
 
+  const currentAsset = liveAsset ?? asset;
   const assetMode = resolveMonitoringMode({
-    monitoring_mode: asset.monitoring_mode,
-    snmp_enabled: asset.snmp_enabled,
-    asset_type: asset.asset_type,
+    monitoring_mode: currentAsset.monitoring_mode,
+    snmp_enabled: currentAsset.snmp_enabled,
+    asset_type: currentAsset.asset_type,
   });
   const isPeripheral = assetMode === 'SOMENTE_PING';
+  const diskPartitions = currentAsset.disk_partitions ?? [];
+  const hasDiskData =
+    currentAsset.disk_percent !== null && currentAsset.disk_percent !== undefined;
+
+  function storageBarColor(pct: number): string {
+    if (pct >= 90) return 'bg-red-500';
+    if (pct >= 75) return 'bg-amber-500';
+    return 'bg-emerald-500';
+  }
+
+  function storageTextColor(pct: number): string {
+    if (pct >= 90) return 'text-red-600';
+    if (pct >= 75) return 'text-amber-700';
+    return 'text-emerald-700';
+  }
 
   return (
     <div
@@ -134,9 +157,132 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
             </div>
             <div>
               <p className="text-xs text-slate-500">Tipo de Alerta</p>
-              <p className="mt-1 font-medium text-slate-900">{alertModeLabel(asset.alert_mode)}</p>
+              <p className="mt-1 font-medium text-slate-900">{alertModeLabel(currentAsset.alert_mode)}</p>
             </div>
           </div>
+
+          {/* Fonte de Hardware (LibreHardwareMonitor / SNMP / psutil) */}
+          {currentAsset.telemetry_source_hw && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                <Cpu className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                <span>Fonte de Telemetria de Hardware:</span>
+              </span>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full font-mono text-[11px] font-semibold border ${
+                  currentAsset.telemetry_source_hw === 'LibreHardwareMonitor'
+                    ? 'bg-sky-50 text-sky-800 border-sky-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+              >
+                {currentAsset.telemetry_source_hw}
+              </span>
+            </div>
+          )}
+
+          {/* Seção Armazenamento / Disco (Disk U/T) */}
+          {!isPeripheral && (hasDiskData || diskPartitions.length > 0) && (
+            <section
+              aria-label="Armazenamento e Disco"
+              className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Database className="w-4 h-4 text-sky-600" aria-hidden="true" />
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    Armazenamento / Disco (Disk U/T)
+                  </h3>
+                </div>
+                {hasDiskData && (
+                  <span
+                    className={`font-mono text-sm font-bold tabular-nums ${storageTextColor(currentAsset.disk_percent!)}`}
+                  >
+                    {currentAsset.disk_percent!.toFixed(1)}% ocupado
+                  </span>
+                )}
+              </div>
+
+              {hasDiskData && (
+                <div className="space-y-2">
+                  <div className="h-2.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${storageBarColor(currentAsset.disk_percent!)}`}
+                      style={{ width: `${Math.min(100, Math.max(0, currentAsset.disk_percent!))}%` }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <span className="text-[11px] text-slate-500 block">Usado</span>
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        {formatStorageSize(currentAsset.disk_used_bytes)}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <span className="text-[11px] text-slate-500 block">Livre</span>
+                      <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                        {formatStorageSize(currentAsset.disk_free_bytes)}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+                      <span className="text-[11px] text-slate-500 block">Total</span>
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                        {formatStorageSize(currentAsset.disk_total_bytes)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {diskPartitions.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-slate-600">
+                    Partições detectadas ({diskPartitions.length})
+                  </p>
+                  <div className="space-y-2">
+                    {diskPartitions.map((part) => (
+                      <div
+                        key={part.mount}
+                        className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-slate-900">
+                              {part.mount}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
+                              {part.fstype}
+                            </span>
+                            {part.temp_c !== null && part.temp_c !== undefined && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-50 text-amber-800 border border-amber-200">
+                                <Thermometer className="w-3 h-3" aria-hidden="true" />
+                                <span>{part.temp_c.toFixed(1)}°C</span>
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`font-mono text-xs font-semibold tabular-nums ${storageTextColor(part.percent)}`}
+                          >
+                            {part.percent.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${storageBarColor(part.percent)}`}
+                            style={{ width: `${Math.min(100, Math.max(0, part.percent))}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-600 tabular-nums">
+                          <span>Usado: {formatStorageSize(part.used_bytes)}</span>
+                          <span>Livre: {formatStorageSize(part.free_bytes)}</span>
+                          <span>Total: {formatStorageSize(part.total_bytes)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
 
           {loading && history.length === 0 ? (
             <div className="h-48 rounded-xl bg-slate-100 animate-pulse" />

@@ -21,6 +21,16 @@ export type SnmpRuntimeStatus = 'inativo' | 'ok' | 'erro';
 
 export type TelemetrySource = 'snmp' | 'local' | 'agente' | 'ping';
 
+export interface DiskPartitionMetric {
+  mount: string;
+  fstype: string;
+  used_bytes: number;
+  free_bytes: number;
+  total_bytes: number;
+  percent: number;
+  temp_c?: number | null;
+}
+
 export interface UserRecord {
   id: number;
   login_id: string;
@@ -102,6 +112,12 @@ export interface NetworkAsset {
   temperature_c: number | null;
   network_rx_mbps: number | null;
   network_tx_mbps: number | null;
+  disk_percent?: number | null;
+  disk_used_bytes?: number | null;
+  disk_free_bytes?: number | null;
+  disk_total_bytes?: number | null;
+  disk_partitions?: DiskPartitionMetric[];
+  telemetry_source_hw?: string | null;
   packet_loss_pct: number;
   downtime_started_at: string | null;
   last_checked_at: string | null;
@@ -143,6 +159,11 @@ export interface SnmpTestResponse {
   temperature_c?: number | null;
   network_rx_mbps?: number | null;
   network_tx_mbps?: number | null;
+  disk_percent?: number | null;
+  disk_used_bytes?: number | null;
+  disk_free_bytes?: number | null;
+  disk_total_bytes?: number | null;
+  disk_partitions?: DiskPartitionMetric[];
   active_interfaces?: number | null;
   error?: string;
 }
@@ -179,6 +200,7 @@ export interface TelemetryPoint {
   temperature_c: number | null;
   network_rx_mbps: number | null;
   network_tx_mbps: number | null;
+  disk_percent?: number | null;
   status: AssetStatus;
 }
 
@@ -299,6 +321,9 @@ export interface ActiveScreenAlert {
 export interface AuthStatusResponse {
   needsAdminSetup: boolean;
   smtpConfigured: boolean;
+  appMode?: 'server' | 'agent';
+  autoAuthEligible?: boolean;
+  defaultPort?: number;
 }
 
 export interface AuthSessionResponse {
@@ -444,4 +469,262 @@ export interface ArpScanResult {
     ips_atualizados: number;
   };
   devices: DiscoveredDevice[];
+}
+
+// ---------- HARDWARE DA MÁQUINA (TELEMETRIA PROFUNDA) ----------
+
+export type HardwareSensorCategory =
+  | 'CPU'
+  | 'GPU'
+  | 'RAM'
+  | 'Placa-mãe'
+  | 'Disco'
+  | 'Rede'
+  | 'Bateria';
+
+export type HardwareSensorType =
+  | 'Temperature'
+  | 'Load'
+  | 'Clock'
+  | 'Voltage'
+  | 'Fan'
+  | 'Power'
+  | 'Data'
+  | 'Throughput'
+  | 'Level'
+  | 'Control';
+
+export interface HardwareSensorItem {
+  id: string;
+  hardware: string;
+  categoria: HardwareSensorCategory;
+  tipo: HardwareSensorType;
+  nome: string;
+  valor_atual: number | null;
+  valor_min: number | null;
+  valor_max: number | null;
+  unidade: string;
+}
+
+export interface CpuCoreMetric {
+  index: number;
+  name: string;
+  load_pct: number | null;
+  temp_c: number | null;
+  clock_mhz: number | null;
+}
+
+export interface MachineCpuInfo {
+  model: string;
+  cores_logical: number;
+  cores_physical: number | null;
+  total_load_pct: number | null;
+  temp_c: number | null;
+  clock_mhz: number | null;
+  max_clock_mhz: number | null;
+  power_w: number | null;
+  cores: CpuCoreMetric[];
+}
+
+export interface MachineMemoryInfo {
+  ram_used_bytes: number;
+  ram_free_bytes: number;
+  ram_total_bytes: number;
+  ram_percent: number;
+  virtual_used_bytes: number | null;
+  virtual_free_bytes: number | null;
+  virtual_total_bytes: number | null;
+  virtual_percent: number | null;
+  speed_mhz: number | null;
+  modules_count: number | null;
+  modules_summary: string | null;
+}
+
+export interface MachineGpuInfo {
+  name: string;
+  load_pct: number | null;
+  temp_c: number | null;
+  vram_used_bytes: number | null;
+  vram_total_bytes: number | null;
+  vram_percent: number | null;
+  core_clock_mhz: number | null;
+  memory_clock_mhz: number | null;
+  fan_rpm: number | null;
+  fan_pct: number | null;
+  power_w: number | null;
+}
+
+export interface MachinePhysicalDiskInfo {
+  name: string;
+  model: string;
+  temp_c: number | null;
+  health_pct: number | null;
+  read_mbps: number | null;
+  write_mbps: number | null;
+  activity_pct: number | null;
+  used_percent: number | null;
+  size_bytes: number | null;
+}
+
+export interface MachineDisksInfo {
+  used_bytes: number | null;
+  free_bytes: number | null;
+  total_bytes: number | null;
+  percent: number | null;
+  read_mbps: number | null;
+  write_mbps: number | null;
+  partitions: DiskPartitionMetric[];
+  physical: MachinePhysicalDiskInfo[];
+}
+
+export interface MotherboardTempReading {
+  name: string;
+  value_c: number;
+  min_c: number | null;
+  max_c: number | null;
+}
+
+export interface MotherboardFanReading {
+  name: string;
+  rpm: number | null;
+  pwm_pct: number | null;
+}
+
+export interface MotherboardVoltageReading {
+  name: string;
+  value_v: number;
+  min_v: number | null;
+  max_v: number | null;
+}
+
+export interface MachineMotherboardInfo {
+  model: string | null;
+  manufacturer: string | null;
+  chipset: string | null;
+  temperatures: MotherboardTempReading[];
+  fans: MotherboardFanReading[];
+  voltages: MotherboardVoltageReading[];
+}
+
+export interface MachineNetworkInterfaceInfo {
+  name: string;
+  ip: string | null;
+  mac: string | null;
+  link_speed_mbps: number | null;
+  rx_mbps: number;
+  tx_mbps: number;
+  total_rx_bytes: number | null;
+  total_tx_bytes: number | null;
+  status: 'up' | 'down';
+}
+
+export interface MachineBatteryInfo {
+  present: boolean;
+  status: string;
+  percent: number | null;
+  estimated_minutes: number | null;
+  voltage_v: number | null;
+  charge_rate_w: number | null;
+  wear_level_pct: number | null;
+}
+
+export interface MachineHardwareHistoryPoint {
+  timestamp: string;
+  label: string;
+  cpu_pct: number | null;
+  ram_pct: number | null;
+  cpu_temp_c: number | null;
+  gpu_temp_c: number | null;
+  disk_temp_c: number | null;
+  net_rx_mbps: number | null;
+  net_tx_mbps: number | null;
+  disk_read_mbps: number | null;
+  disk_write_mbps: number | null;
+}
+
+export interface MachineHardwareSnapshot {
+  host: {
+    hostname: string;
+    os: string;
+    platform: string;
+    arch: string;
+    uptime_sec: number;
+    collected_at: string;
+    ativo_id: number | null;
+    ativo_nome: string | null;
+    is_remote: boolean;
+  };
+  sensor_source: 'LibreHardwareMonitor' | 'psutil' | 'remote';
+  sensor_source_detail: string;
+  lhm_active: boolean;
+  lhm_port: number;
+  cpu: MachineCpuInfo;
+  memory: MachineMemoryInfo;
+  gpus: MachineGpuInfo[];
+  disks: MachineDisksInfo;
+  motherboard: MachineMotherboardInfo;
+  network: {
+    total_rx_mbps: number;
+    total_tx_mbps: number;
+    interfaces: MachineNetworkInterfaceInfo[];
+  };
+  battery: MachineBatteryInfo;
+  all_sensors: HardwareSensorItem[];
+  history: MachineHardwareHistoryPoint[];
+}
+
+// ---------- SYSTEM MONITOR (MODO AGENTE CLIENTE) ----------
+
+export interface AgentServerConfigPublic {
+  enabled: boolean;
+  protocol: 'http' | 'https';
+  server_host: string;
+  server_port: number;
+  has_api_key: boolean;
+  interval_sec: number;
+  asset_id: number | null;
+  updated_at: string | null;
+}
+
+export interface AgentServerConfigUpdatePayload {
+  enabled: boolean;
+  protocol: 'http' | 'https';
+  server_host: string;
+  server_port: number;
+  api_key?: string;
+  clear_api_key?: boolean;
+  interval_sec: number;
+  asset_id?: number | null;
+}
+
+export interface AgentConnectionStatus {
+  connected: boolean;
+  state: 'connected' | 'disconnected' | 'paused' | 'connecting';
+  server_url: string;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  consecutive_failures: number;
+  total_sent: number;
+  matched_asset_name: string | null;
+  matched_asset_id: number | null;
+  local_hostname: string;
+  local_ip: string | null;
+  local_mac: string | null;
+}
+
+export interface AgentConfigResponse {
+  config: AgentServerConfigPublic;
+  status: AgentConnectionStatus;
+}
+
+export interface AgentTestConnectionResponse {
+  ok: boolean;
+  server_reachable: boolean;
+  telemetry_accepted: boolean;
+  latency_ms: number;
+  matched_asset_name: string | null;
+  matched_asset_id: number | null;
+  message: string;
+  error?: string;
 }
