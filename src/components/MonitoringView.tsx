@@ -12,7 +12,6 @@ import {
   Monitor,
   Pause,
   Play,
-  Printer,
   Radio,
   RefreshCw,
   Search,
@@ -955,9 +954,8 @@ export function MonitoringView({
                             <button
                               type="button"
                               onClick={() => onSelectAsset(asset)}
-                              className="inline-flex items-center gap-1.5 hover:text-sky-700 cursor-pointer text-left"
+                              className="inline-flex items-center hover:text-sky-700 cursor-pointer text-left"
                             >
-                              <Printer className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                               <span>{asset.name}</span>
                             </button>
                           </div>
