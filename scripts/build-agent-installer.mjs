@@ -5,8 +5,10 @@ import { ensureLibreHardwareMonitorBundled } from './prepare-lhm.mjs';
 
 const rootDir = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const version = pkg.version || '1.1.9';
-const winVersion = `${version.split('-')[0]}.0`;
+const version = pkg.version || '1.1.9.1';
+const versionParts = version.split('-')[0].split('.').slice(0, 4);
+while (versionParts.length < 4) versionParts.push('0');
+const winVersion = versionParts.join('.');
 
 const cscPath = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
 if (!fs.existsSync(cscPath)) {

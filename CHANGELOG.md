@@ -2,6 +2,18 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.1] - 2026-12-15
+
+### Adicionado
+- **Controle Visual da Coluna `Telemetria` no Monitoramento em Tempo Real:**
+  - Nova coluna **`Telemetria`** posicionada entre **`Status`** e **`Ping / Verificado`** na tabela **`Ativos - Monitoramento ICMP`** (e nos cards mobile), permitindo alternar com 1 clique (`Visível` / `Oculta`) quais ativos com telemetria aparecem nos cards de **`Ativos - Telemetria`**.
+  - Preferência estritamente visual persistida em `localStorage` (`src/utils/telemetryVisibility.ts` + suíte unitária `src/utils/telemetryVisibility.test.ts`), sem afetar coleta de dados, SNMP, agente remoto, alertas ou banco de dados, acompanhada de contador e botão rápido **`Mostrar todos`**.
+
+### Melhorado / Corrigido
+- **Lista Unificada em `Ativos - Monitoramento ICMP`:** incluídos todos os ativos monitorados (Telemetria SNMP/Cliente + Ping e Somente Ping) na tabela compacta de ping ICMP em tempo real, com cabeçalho da primeira coluna atualizado para **`Ativo`**.
+- **Títulos e Limpeza Visual no Monitoramento:** títulos das seções renomeados para **`Ativos - Telemetria`** e **`Ativos - Monitoramento ICMP`**; removido o ícone de impressora redundante ao lado do nome de cada ativo.
+- **Scripts de Empacotamento Windows (`build-installer.mjs` / `build-agent-installer.mjs`):** suporte seguro a versões de 4 segmentos (`Major.Minor.Patch.Revision`) para `AssemblyVersion`.
+
 ## [1.1.9] - 2026-12-10
 
 ### Adicionado

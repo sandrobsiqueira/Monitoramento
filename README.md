@@ -1,16 +1,26 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9`  
+**Versão Atual:** `v1.1.9.1`  
 **Autor:** Sandro B. Siqueira
 
 O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, descoberta ARP ultrarrápida com streaming ao vivo, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, descoberta ARP nativa `SendARP` com SSE, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.1.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, descoberta ARP nativa `SendARP` com SSE, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.1.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9`
+## Novidades da Versão `1.1.9.1`
+
+### Melhorias no Painel de Monitoramento em Tempo Real
+- **Lista Unificada em `Ativos - Monitoramento ICMP`:** todos os ativos monitorados — incluindo ativos com **Telemetria (SNMP / Cliente) + Ping** e **Somente Ping** — agora também aparecem na tabela compacta **`Ativos - Monitoramento ICMP`**, exibindo status e latência de ping de forma padronizada.
+- **Coluna `Telemetria` (Controle Visual em Tempo Real):** adicionada entre **Status** e **Ping / Verificado** (e nos cards mobile) com botão seletor **`Visível` / `Oculta`** para escolher quais ativos aparecem na seção superior **`Ativos - Telemetria`**. A ocultação é estritamente visual (persistida no navegador via `localStorage`) e **não interrompe coleta, SNMP, agente, alertas nem altera configurações do banco**, com contador e botão rápido **`Mostrar todos`** quando houver itens ocultos.
+- **Títulos e Limpeza Visual:** títulos renomeados para **`Ativos - Telemetria`** e **`Ativos - Monitoramento ICMP`**, primeira coluna ajustada para **`Ativo`** e removido o ícone de impressora redundante ao lado do nome dos equipamentos (já identificado pelo ícone do grupo).
+- **Empacotamento 4-Part SemVer:** scripts de geração de instaladores atualizados para formatar `AssemblyVersion` corretamente em versões de 4 segmentos (`Major.Minor.Patch.Revision`).
+
+---
+
+## Resumo da Versão `1.1.9`
 
 ### 1. Motor de Varredura ARP Ultrarrápido (`Win32 SendARP` + SSE em Tempo Real)
 - **API Nativa `SendARP` (`iphlpapi.dll`):** novo motor embutido (`scripts/arp_fast_scanner.py` via `ctypes` + `ThreadPoolExecutor` com fallback nativo `.NET P/Invoke SendARP` no Windows e fallback POSIX `/proc/net/arp` em Linux), sem exigir instalação de Nmap ou Npcap.
@@ -117,21 +127,21 @@ Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem l
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9`)
+## Como Gerar os Instaladores Windows (`1.1.9.1`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.1.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.1.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.exe`
+- `release/NetPulse-Local-Setup-1.1.9.1.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.1.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

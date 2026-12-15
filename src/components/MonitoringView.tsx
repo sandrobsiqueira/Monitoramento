@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Eye,
+  EyeOff,
   HardDrive,
   History,
   Mail,
@@ -40,6 +42,13 @@ import {
   statusLabel,
 } from '../utils/validation';
 import { FailureLogsPanel } from './FailureLogsPanel';
+import {
+  isTelemetryCardVisible,
+  loadHiddenTelemetryIds,
+  saveHiddenTelemetryIds,
+  showAllTelemetryIds,
+  toggleHiddenTelemetryId,
+} from '../utils/telemetryVisibility';
 import { GroupBadge, GroupIcon, GroupSelect } from './GroupIcon';
 
 interface MonitoringViewProps {
@@ -164,7 +173,26 @@ export function MonitoringView({
   const [search, setSearch] = useState('');
   const [busyAssetId, setBusyAssetId] = useState<number | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
+  const [hiddenTelemetryIds, setHiddenTelemetryIds] = useState<number[]>(loadHiddenTelemetryIds);
   const canOperate = canManageAssets(userRole);
+
+  const hiddenTelemetrySet = useMemo(() => new Set(hiddenTelemetryIds), [hiddenTelemetryIds]);
+
+  function handleToggleTelemetryCard(assetId: number) {
+    setHiddenTelemetryIds((prev) => {
+      const next = toggleHiddenTelemetryId(prev, assetId);
+      saveHiddenTelemetryIds(next);
+      return next;
+    });
+  }
+
+  function handleShowAllTelemetryCards(scopeIds?: number[]) {
+    setHiddenTelemetryIds((prev) => {
+      const next = showAllTelemetryIds(prev, scopeIds);
+      saveHiddenTelemetryIds(next);
+      return next;
+    });
+  }
 
   const selectedGroup = useMemo(
     () => groups.find((g) => String(g.id) === groupFilter) ?? null,
@@ -220,14 +248,12 @@ export function MonitoringView({
         asset_type: a.asset_type,
       }) !== 'SOMENTE_PING',
   );
-  const peripheralAssets = filteredAssets.filter(
-    (a) =>
-      resolveMonitoringMode({
-        monitoring_mode: a.monitoring_mode,
-        snmp_enabled: a.snmp_enabled,
-        asset_type: a.asset_type,
-      }) === 'SOMENTE_PING',
+  const visibleTelemetryAssets = useMemo(
+    () => telemetryAssets.filter((a) => isTelemetryCardVisible(hiddenTelemetrySet, a.id)),
+    [telemetryAssets, hiddenTelemetrySet],
   );
+  const hiddenTelemetryCount = telemetryAssets.length - visibleTelemetryAssets.length;
+  const pingMonitorAssets = filteredAssets;
 
   async function handlePing(e: React.MouseEvent, assetId: number) {
     e.stopPropagation();
@@ -604,17 +630,54 @@ export function MonitoringView({
       {/* Section 1: Servidores e Switches (Telemetria Completa) */}
       {telemetryAssets.length > 0 && (
         <section aria-labelledby="heading-telemetry" className="space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
-            <h2 id="heading-telemetry" className="font-display text-base font-semibold text-slate-900">
-              Ativos com Telemetria (SNMP / Cliente) + Ping
-            </h2>
-            <p className="text-xs text-slate-500">
-              Clique em um ativo para abrir gráficos ao vivo de CPU, memória, temperatura, rede e ping
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="heading-telemetry" className="font-display text-base font-semibold text-slate-900">
+                Ativos - Telemetria
+              </h2>
+              {hiddenTelemetryCount > 0 && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600">
+                  Exibindo {visibleTelemetryAssets.length} de {telemetryAssets.length}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-xs text-slate-500">
+                Clique em um ativo para abrir gráficos ao vivo de CPU, memória, temperatura, rede e ping
+              </p>
+              {hiddenTelemetryCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleShowAllTelemetryCards(telemetryAssets.map((a) => a.id))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-sky-200 bg-sky-50 text-[11px] font-medium text-sky-700 hover:bg-sky-100 cursor-pointer whitespace-nowrap"
+                >
+                  <Eye className="w-3 h-3" aria-hidden="true" />
+                  <span>Mostrar todos ({telemetryAssets.length})</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {telemetryAssets.map((asset) => {
+          {visibleTelemetryAssets.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-600">
+              <div className="flex items-center gap-2">
+                <EyeOff className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                <span>
+                  Todos os {telemetryAssets.length} ativos com telemetria estão ocultos na visualização em tempo real. A coleta de dados continua ativa normalmente — use a coluna <strong className="font-semibold text-slate-800">Telemetria</strong> abaixo para exibir os desejados.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleShowAllTelemetryCards(telemetryAssets.map((a) => a.id))}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-xs font-medium text-sky-700 hover:bg-sky-100 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Exibir todos</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              {visibleTelemetryAssets.map((asset) => {
               const isOffline = asset.status === 'offline';
               const isWarn = asset.status === 'alerta';
               const isBusy = busyAssetId === asset.id;
@@ -909,19 +972,20 @@ export function MonitoringView({
                 </article>
               );
             })}
-          </div>
+            </div>
+          )}
         </section>
       )}
 
-      {/* Section 2: Somente Ping (ICMP) */}
-      {peripheralAssets.length > 0 && (
+      {/* Section 2: Somente Ping (ICMP) — todos os ativos monitorados (Somente Ping + Telemetria SNMP/Cliente) */}
+      {pingMonitorAssets.length > 0 && (
         <section aria-labelledby="heading-peripherals" className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
             <h2 id="heading-peripherals" className="font-display text-base font-semibold text-slate-900">
-              Somente Ping — Monitoramento ICMP
+              Ativos - Monitoramento ICMP
             </h2>
             <p className="text-xs text-slate-500">
-              Ping ICMP ativo. Para exibir CPU, memória, temperatura e tráfego de rede, altere o modo para Telemetria SNMP + Ping ou Telemetria Cliente + Ping em Ativos → Editar.
+              Ping ICMP em tempo real de todos os ativos monitorados (Somente Ping e Telemetria SNMP/Cliente + Ping).
             </p>
           </div>
 
@@ -931,21 +995,29 @@ export function MonitoringView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4">Periférico</th>
+                    <th className="py-3 px-4">Ativo</th>
                     <th className="py-3 px-4">Grupo</th>
                     <th className="py-3 px-4">IP / Host</th>
                     <th className="py-3 px-4">Localização</th>
                     <th className="py-3 px-4">Alerta</th>
                     <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-center">Telemetria</th>
                     <th className="py-3 px-4 text-right">Ping / Verificado</th>
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {peripheralAssets.map((asset) => {
+                  {pingMonitorAssets.map((asset) => {
                     const isOffline = asset.status === 'offline';
                     const isWarn = asset.status === 'alerta';
                     const isBusy = busyAssetId === asset.id;
+                    const hasTelemetry =
+                      resolveMonitoringMode({
+                        monitoring_mode: asset.monitoring_mode,
+                        snmp_enabled: asset.snmp_enabled,
+                        asset_type: asset.asset_type,
+                      }) !== 'SOMENTE_PING';
+                    const isTelemetryVisible = hasTelemetry && isTelemetryCardVisible(hiddenTelemetrySet, asset.id);
                     return (
                       <tr key={asset.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3 px-4 font-medium text-slate-900">
@@ -989,6 +1061,48 @@ export function MonitoringView({
                               </span>
                             )}
                           </div>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          {hasTelemetry ? (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isTelemetryVisible}
+                              aria-label={
+                                isTelemetryVisible
+                                  ? `Ocultar ${asset.name} da visualização em Ativos - Telemetria`
+                                  : `Exibir ${asset.name} na visualização em Ativos - Telemetria`
+                              }
+                              title={
+                                isTelemetryVisible
+                                  ? 'Visível em Ativos - Telemetria (clique para ocultar da tela — a coleta continua ativa)'
+                                  : 'Oculto em Ativos - Telemetria (clique para exibir na tela — a coleta continua ativa)'
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleTelemetryCard(asset.id);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                isTelemetryVisible
+                                  ? 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'
+                                  : 'bg-slate-100 border-slate-200 text-slate-500 hover:border-slate-300 hover:text-slate-700'
+                              }`}
+                            >
+                              {isTelemetryVisible ? (
+                                <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <EyeOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              )}
+                              <span>{isTelemetryVisible ? 'Visível' : 'Oculta'}</span>
+                            </button>
+                          ) : (
+                            <span
+                              className="text-xs text-slate-400 select-none"
+                              title="Ativo configurado como Somente Ping (sem telemetria)"
+                            >
+                              —
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
                           <div className="font-medium text-slate-800">
@@ -1041,10 +1155,17 @@ export function MonitoringView({
 
             {/* Mobile Stacked Cards */}
             <div className="md:hidden divide-y divide-slate-200">
-              {peripheralAssets.map((asset) => {
+              {pingMonitorAssets.map((asset) => {
                 const isOffline = asset.status === 'offline';
                 const isWarn = asset.status === 'alerta';
                 const isBusy = busyAssetId === asset.id;
+                const hasTelemetry =
+                  resolveMonitoringMode({
+                    monitoring_mode: asset.monitoring_mode,
+                    snmp_enabled: asset.snmp_enabled,
+                    asset_type: asset.asset_type,
+                  }) !== 'SOMENTE_PING';
+                const isTelemetryVisible = hasTelemetry && isTelemetryCardVisible(hiddenTelemetrySet, asset.id);
                 return (
                   <div key={asset.id} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
@@ -1080,7 +1201,34 @@ export function MonitoringView({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                      <span>Alerta: {alertModeLabel(asset.alert_mode)}</span>
+                      <div className="flex items-center gap-2">
+                        <span>Alerta: {alertModeLabel(asset.alert_mode)}</span>
+                        {hasTelemetry && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isTelemetryVisible}
+                            aria-label={
+                              isTelemetryVisible
+                                ? `Ocultar ${asset.name} da visualização em Ativos - Telemetria`
+                                : `Exibir ${asset.name} na visualização em Ativos - Telemetria`
+                            }
+                            onClick={() => handleToggleTelemetryCard(asset.id)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
+                              isTelemetryVisible
+                                ? 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'
+                                : 'bg-slate-100 border-slate-200 text-slate-500 hover:border-slate-300'
+                            }`}
+                          >
+                            {isTelemetryVisible ? (
+                              <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <EyeOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>Telemetria: {isTelemetryVisible ? 'Visível' : 'Oculta'}</span>
+                          </button>
+                        )}
+                      </div>
                       <span className="font-mono font-medium tabular-nums">
                         {asset.last_ping_ms !== null
                           ? `${asset.last_ping_ms.toFixed(1)} ms`
