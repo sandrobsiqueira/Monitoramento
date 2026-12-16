@@ -1,16 +1,31 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.2`  
+**Versão Atual:** `v1.1.9.3`  
 **Autor:** Sandro B. Siqueira
 
-O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade, descoberta ARP ultrarrápida com streaming ao vivo, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.2.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.2.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.3.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.3.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9.2`
+## Novidades da Versão `1.1.9.3`
+
+### Seleção Individual e Cadastro em Lote na Descoberta ARP & Inventário
+- **Coluna de Checkboxes & Persistência de Seleção:** nova coluna de seleção à esquerda da tabela **Dispositivos Descobertos na Rede Local** (e nos cards mobile) com checkbox no cabeçalho em estado `indeterminate` para marcar/desmarcar todos os dispositivos **pendentes** da página/filtro atual. Dispositivos já cadastrados exibem o checkbox desabilitado (`"Já cadastrado no inventário"`), e a seleção é preservada pela chave MAC/IP durante streaming SSE, paginação numerada e filtro rápido ao vivo.
+- **Barra Contextual de Ação em Lote:** exibida automaticamente acima da tabela ao selecionar `1` ou mais dispositivos pendentes, com contador dinâmico (`N dispositivos selecionados`), botão primário **`Cadastrar Selecionados (N)`** e botão **`Limpar Seleção`**.
+- **Modal de Cadastro em Lote (`src/components/BatchRegisterModal.tsx`):**
+  - Resumo recolhível dos selecionados com nomes automáticos editáveis (`hostname` → `{Fabricante}-{UltimoOcteto}` → `Ativo-{IP}`) e botão `×` para remover itens antes de confirmar.
+  - Aplicação em lote de **Grupo de Ativos**, **Localização / Setor** (opcional), **Tipo de Monitoramento** (`Somente Ping`, `Telemetria SNMP + Ping` com campos de Versão `v2c`/`v1`, Community e Porta `161`, ou `Telemetria Cliente + Ping`), **Tipo de Alerta** (`Somente na Tela` ou `Tela + E-mail`) e checkbox **`Ativar monitoramento automático`** (marcado por padrão).
+  - Feedback pós-cadastro com atualização imediata dos itens para **`Já no Inventário`** e recarga dos contadores.
+- **Endpoint Transacional & Auditoria (`POST /api/ativos/cadastro-lote` / `POST /api/inventory/batch`):**
+  - Inserção atômica via transação SQLite (`db.transaction`) com validação e idempotência por MAC/IP (ignorando duplicados sem falhar o lote inteiro e retornando `cadastrados`, `ignorados`, `erros` e `resumo`).
+  - Registro consolidado na tabela `auditoria_logs` (`operacao: "CADASTRO_LOTE"`, quantidade criada, IPs/MACs inseridos e `community` mascarada) + suíte de testes unitários (`src/utils/batchRegistration.test.ts`).
+
+---
+
+## Resumo da Versão `1.1.9.2`
 
 ### 1. Novo Painel NOC (`/painel`) — Wallboard de Alta Densidade
 - **Item "Painel" na Sidebar:** adicionado no menu lateral (desktop e mobile), abrindo `/painel` em nova aba (`target="_blank"`, `rel="noopener noreferrer"`), totalmente sem o menu lateral padrão.
@@ -142,7 +157,7 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 | **Autenticação & Sessão** | `GET /api/auth/status`, `POST /api/auth/login` (define cookie `HttpOnly`), `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/auth/agent-session` |
 | **Monitoramento & Painel NOC** | `GET /api/monitoring/snapshot`, `GET /api/monitoring/assets/:id/history`, `POST /api/monitoring/check-all`, `POST /api/monitoring/engine`, `GET /api/logs/falhas` |
 | **Ativos, Grupos & SNMP** | `GET/POST/PUT/DELETE /api/assets`, `GET/POST/PUT/DELETE /api/groups`, `POST /api/snmp/test` |
-| **Descoberta ARP & Inventário** | `POST /api/discovery/scan/stream` (SSE), `POST /api/discovery/scan`, `POST /api/arp-scan/parar`, `GET/POST/PUT/DELETE /api/arp-scan/favoritos`, `GET/POST/PUT/DELETE /api/inventory` |
+| **Descoberta ARP & Inventário** | `POST /api/discovery/scan/stream` (SSE), `POST /api/discovery/scan`, `POST /api/arp-scan/parar`, `GET/POST/PUT/DELETE /api/arp-scan/favoritos`, `POST /api/ativos/cadastro-lote`, `GET/POST/PUT/DELETE /api/inventory` |
 | **Hardware & Agente Cliente** | `GET /api/hardware/maquina`, `POST /api/telemetry/ingest`, `GET/PUT /api/agent/config`, `POST /api/agent/test-connection` |
 | **SMTP & Auditoria** | `GET/PUT /api/configuracoes/smtp`, `POST /api/configuracoes/smtp/testar`, `GET /api/audit` |
 
@@ -172,26 +187,26 @@ Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem l
 ```powershell
 npm.cmd run lint
 npm.cmd run build
-npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
+npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/utils/batchRegistration.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
 ```
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.2`)
+## Como Gerar os Instaladores Windows (`1.1.9.3`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.2.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.3.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.2.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.3.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.2.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.2.exe`
+- `release/NetPulse-Local-Setup-1.1.9.3.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.3.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

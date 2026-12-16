@@ -83,6 +83,7 @@ import {
 } from './src/server/emailService';
 import {
   createInventoryAsset,
+  createInventoryAssetsBatch,
   deleteInventoryAsset,
   listInventoryAssets,
   updateInventoryAsset,
@@ -2071,6 +2072,42 @@ app.post(
     }
     res.status(201).json({ asset: result.asset });
   },
+);
+
+const handleBatchRegisterAssets = async (req: AuthenticatedRequest, res: Response) => {
+  const body = req.body ?? {};
+  const result = await createInventoryAssetsBatch(
+    {
+      dispositivos: Array.isArray(body.dispositivos) ? body.dispositivos : [],
+      grupo_id: body.grupo_id !== undefined ? body.grupo_id : null,
+      localizacao: body.localizacao !== undefined ? String(body.localizacao) : '',
+      tipo_monitoramento: body.tipo_monitoramento,
+      snmp_config: body.snmp_config ?? null,
+      tipo_alerta: body.tipo_alerta,
+      alert_email: body.alert_email !== undefined ? String(body.alert_email) : '',
+      monitoramento_ativo: body.monitoramento_ativo !== false,
+    },
+    extractAuditContext(req),
+  );
+  if (result.error) {
+    res.status(result.status ?? 400).json({ error: result.error });
+    return;
+  }
+  res.status(result.status ?? 201).json(result.result);
+};
+
+app.post(
+  '/api/ativos/cadastro-lote',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  handleBatchRegisterAssets,
+);
+
+app.post(
+  '/api/inventory/batch',
+  requireAuth,
+  requireRoles('admin', 'operador'),
+  handleBatchRegisterAssets,
 );
 
 app.put(

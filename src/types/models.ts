@@ -491,6 +491,57 @@ export interface ArpScanResult {
   devices: DiscoveredDevice[];
 }
 
+export interface BatchRegisterDeviceItem {
+  ip: string;
+  mac: string;
+  fabricante?: string;
+  nome?: string;
+  modelo?: string | null;
+  firmware?: string | null;
+  hostname?: string | null;
+}
+
+export interface BatchRegisterAssetsPayload {
+  dispositivos: BatchRegisterDeviceItem[];
+  grupo_id?: number | null;
+  localizacao?: string;
+  tipo_monitoramento: MonitoringMode;
+  snmp_config?: {
+    version?: SnmpVersion;
+    community?: string;
+    port?: number;
+  } | null;
+  tipo_alerta?: AlertMode;
+  alert_email?: string;
+  monitoramento_ativo: boolean;
+}
+
+export interface BatchRegisterSkippedItem {
+  ip: string;
+  mac: string;
+  nome: string;
+  motivo: string;
+}
+
+export interface BatchRegisterErrorItem {
+  ip: string;
+  mac: string;
+  nome: string;
+  erro: string;
+}
+
+export interface BatchRegisterAssetsResponse {
+  cadastrados: InventoryAsset[];
+  ignorados: BatchRegisterSkippedItem[];
+  erros: BatchRegisterErrorItem[];
+  resumo: {
+    total_enviados: number;
+    total_cadastrados: number;
+    total_ignorados: number;
+    total_erros: number;
+  };
+}
+
 // ---------- HARDWARE DA MÁQUINA (TELEMETRIA PROFUNDA) ----------
 
 export type HardwareSensorCategory =

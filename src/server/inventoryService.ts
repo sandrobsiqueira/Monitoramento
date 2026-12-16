@@ -1,16 +1,24 @@
 import type {
+  AlertMode,
   AssetType,
+  BatchRegisterAssetsPayload,
+  BatchRegisterAssetsResponse,
+  BatchRegisterErrorItem,
+  BatchRegisterSkippedItem,
   InventoryAsset,
   InventoryAssetPayload,
   MonitoringMode,
   SnmpVersion,
 } from '../types/models';
 import {
+  isValidEmail,
+  isValidIpv4,
   monitoringModeToAssetType,
   normalizeMacAddress,
   resolveMonitoringMode,
   validateInventoryInput,
 } from '../utils/validation';
+import { buildDefaultBatchAssetName } from '../utils/batchRegistration';
 import { groupExists } from './assetGroupService';
 import { recordAuditLog, type AuditContext } from './auditService';
 import { db, mapInventoryRow, type RawAssetRow, type RawInventoryRow } from './db';
@@ -528,4 +536,285 @@ export function deleteInventoryAsset(
   });
 
   return { deleted: true, status: 200 };
+}
+
+export async function createInventoryAssetsBatch(
+  payload: BatchRegisterAssetsPayload,
+  auditContext?: AuditContext,
+): Promise<{ result?: BatchRegisterAssetsResponse; error?: string; status?: number }> {
+  const dispositivos = Array.isArray(payload.dispositivos) ? payload.dispositivos : [];
+  if (dispositivos.length === 0) {
+    return { error: 'Selecione ao menos um dispositivo para cadastro em lote.', status: 400 };
+  }
+  if (dispositivos.length > 500) {
+    return {
+      error: 'O limite máximo por operação de cadastro em lote é de 500 dispositivos.',
+      status: 400,
+    };
+  }
+
+  const parsedGroup = parseGroupIdInput(payload.grupo_id);
+  if (parsedGroup.error) {
+    return { error: parsedGroup.error, status: 400 };
+  }
+
+  const monitoringMode = resolveMonitoringMode({
+    monitoring_mode: payload.tipo_monitoramento,
+  });
+  const assetType: AssetType = monitoringModeToAssetType(monitoringMode);
+  const isSnmp = monitoringMode === 'SNMP_PING';
+  const snmpVersion: SnmpVersion = payload.snmp_config?.version === '1' ? '1' : '2c';
+  const snmpCommunity = String(payload.snmp_config?.community ?? 'public').trim() || 'public';
+  const rawSnmpPort = Number(payload.snmp_config?.port ?? 161);
+  const snmpPort =
+    Number.isInteger(rawSnmpPort) && rawSnmpPort >= 1 && rawSnmpPort <= 65535 ? rawSnmpPort : 161;
+
+  const alertMode: AlertMode =
+    payload.tipo_alerta === 'ambos' || payload.tipo_alerta === 'email'
+      ? payload.tipo_alerta
+      : 'tela';
+  const alertEmail = String(payload.alert_email ?? '').trim();
+  if ((alertMode === 'ambos' || alertMode === 'email') && alertEmail && !isValidEmail(alertEmail)) {
+    return { error: 'E-mail de alerta inválido.', status: 400 };
+  }
+
+  const localizacao = String(payload.localizacao ?? '').trim() || 'Não informado';
+  const statusMonitoramento = payload.monitoramento_ativo !== false;
+  const nowIso = new Date().toISOString();
+
+  const createdIds: number[] = [];
+  const createdNetworkIds: number[] = [];
+  const ignorados: BatchRegisterSkippedItem[] = [];
+  const erros: BatchRegisterErrorItem[] = [];
+
+  const runBatchTx = db.transaction(() => {
+    const findInvByMacOrIpStmt = db.prepare(
+      'SELECT id, nome, ip_address, mac_address FROM inventory_assets WHERE mac_address = ? OR ip_address = ? LIMIT 1',
+    );
+    const findNetByIpOrMacStmt = db.prepare(
+      'SELECT * FROM network_assets WHERE ip_address = ? OR mac_address = ? LIMIT 1',
+    );
+    const updateNetStmt = db.prepare(
+      `UPDATE network_assets
+       SET name = ?, asset_type = ?, monitoring_mode = ?, ip_address = ?, mac_address = ?,
+           location = ?, alert_mode = ?, alert_email = ?, grupo_id = ?, monitoring_enabled = 1,
+           snmp_enabled = ?, snmp_version = ?, snmp_community = ?, snmp_port = ?
+       WHERE id = ?`,
+    );
+    const insertNetStmt = db.prepare(
+      `INSERT INTO network_assets (
+         name, asset_type, monitoring_mode, ip_address, mac_address, location, alert_mode, alert_email,
+         check_interval_sec, cpu_threshold, temp_threshold, ping_threshold_ms,
+         monitoring_enabled, status, last_ping_ms, cpu_usage, memory_usage,
+         temperature_c, network_rx_mbps, network_tx_mbps, packet_loss_pct, last_checked_at,
+         grupo_id, snmp_enabled, snmp_version, snmp_community, snmp_port
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 5, 85, 75, 120, 1, 'offline', NULL, NULL, NULL, NULL, NULL, NULL, 100, NULL, ?, ?, ?, ?, ?)`,
+    );
+    const insertInvStmt = db.prepare(
+      `INSERT INTO inventory_assets (
+         nome, ip_address, mac_address, fabricante, modelo, localizacao, firmware,
+         asset_type, monitoring_mode, status_monitoramento, ultima_verificacao,
+         network_asset_id, grupo_id, snmp_enabled, snmp_version, snmp_community, snmp_port,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    const seenMacsInBatch = new Set<string>();
+    const seenIpsInBatch = new Set<string>();
+
+    for (const rawItem of dispositivos) {
+      const ipAddress = String(rawItem?.ip ?? '').trim();
+      const rawMac = String(rawItem?.mac ?? '').trim();
+      const normalizedMac = normalizeMacAddress(rawMac);
+      const fabricante = String(rawItem?.fabricante ?? '').trim() || 'Desconhecido';
+      const modelo = String(rawItem?.modelo ?? '').trim();
+      const firmware =
+        rawItem?.firmware && String(rawItem.firmware).trim()
+          ? String(rawItem.firmware).trim()
+          : null;
+      const customNome = String(rawItem?.nome ?? '').trim();
+      const nome =
+        customNome ||
+        buildDefaultBatchAssetName({
+          hostname: rawItem?.hostname,
+          fabricante,
+          ip_address: ipAddress,
+        });
+
+      if (!isValidIpv4(ipAddress)) {
+        erros.push({
+          ip: ipAddress,
+          mac: rawMac,
+          nome,
+          erro: 'Endereço IPv4 inválido.',
+        });
+        continue;
+      }
+
+      if (!normalizedMac) {
+        erros.push({
+          ip: ipAddress,
+          mac: rawMac,
+          nome,
+          erro: 'Endereço MAC inválido.',
+        });
+        continue;
+      }
+
+      if (seenMacsInBatch.has(normalizedMac) || seenIpsInBatch.has(ipAddress)) {
+        ignorados.push({
+          ip: ipAddress,
+          mac: normalizedMac,
+          nome,
+          motivo: 'Duplicado dentro do mesmo lote.',
+        });
+        continue;
+      }
+
+      const existingInv = findInvByMacOrIpStmt.get(normalizedMac, ipAddress) as
+        | { id: number; nome: string; ip_address: string; mac_address: string }
+        | undefined;
+      if (existingInv) {
+        ignorados.push({
+          ip: ipAddress,
+          mac: normalizedMac,
+          nome,
+          motivo: `Já cadastrado no inventário (${existingInv.nome}).`,
+        });
+        continue;
+      }
+
+      seenMacsInBatch.add(normalizedMac);
+      seenIpsInBatch.add(ipAddress);
+
+      let networkAssetId: number | null = null;
+      if (statusMonitoramento) {
+        const existingNet = findNetByIpOrMacStmt.get(ipAddress, normalizedMac) as
+          | RawAssetRow
+          | undefined;
+        if (existingNet) {
+          updateNetStmt.run(
+            nome,
+            assetType,
+            monitoringMode,
+            ipAddress,
+            normalizedMac,
+            localizacao,
+            alertMode,
+            alertEmail,
+            parsedGroup.value,
+            isSnmp ? 1 : 0,
+            snmpVersion,
+            snmpCommunity,
+            snmpPort,
+            existingNet.id,
+          );
+          networkAssetId = existingNet.id;
+        } else {
+          const netInfo = insertNetStmt.run(
+            nome,
+            assetType,
+            monitoringMode,
+            ipAddress,
+            normalizedMac,
+            localizacao,
+            alertMode,
+            alertEmail,
+            parsedGroup.value,
+            isSnmp ? 1 : 0,
+            snmpVersion,
+            snmpCommunity,
+            snmpPort,
+          );
+          networkAssetId = Number(netInfo.lastInsertRowid);
+        }
+        createdNetworkIds.push(networkAssetId);
+      }
+
+      const invInfo = insertInvStmt.run(
+        nome,
+        ipAddress,
+        normalizedMac,
+        fabricante,
+        modelo,
+        localizacao,
+        firmware,
+        assetType,
+        monitoringMode,
+        statusMonitoramento ? 1 : 0,
+        nowIso,
+        networkAssetId,
+        parsedGroup.value,
+        isSnmp ? 1 : 0,
+        snmpVersion,
+        snmpCommunity,
+        snmpPort,
+        nowIso,
+        nowIso,
+      );
+      createdIds.push(Number(invInfo.lastInsertRowid));
+    }
+  });
+
+  runBatchTx();
+
+  const cadastrados: InventoryAsset[] = [];
+  for (const id of createdIds) {
+    const asset = queryInventoryById(id);
+    if (asset) cadastrados.push(asset);
+  }
+
+  if (cadastrados.length > 0) {
+    recordAuditLog({
+      context: auditContext,
+      entidade: 'Ativo',
+      entidade_id: cadastrados[0].id,
+      acao: 'CREATE',
+      dados_anteriores: null,
+      dados_novos: {
+        operacao: 'CADASTRO_LOTE',
+        quantidade_cadastrados: cadastrados.length,
+        quantidade_ignorados: ignorados.length,
+        quantidade_erros: erros.length,
+        grupo_id: parsedGroup.value,
+        localizacao,
+        tipo_monitoramento: monitoringMode,
+        tipo_alerta: alertMode,
+        monitoramento_ativo: statusMonitoramento,
+        snmp_config: isSnmp
+          ? { version: snmpVersion, port: snmpPort, community: '********' }
+          : null,
+        ativos: cadastrados.map((a) => ({
+          id: a.id,
+          nome: a.nome,
+          ip_address: a.ip_address,
+          mac_address: a.mac_address,
+        })),
+      },
+    });
+  }
+
+  // Dispara sondagem inicial em segundo plano sem bloquear a resposta do lote
+  if (createdNetworkIds.length > 0) {
+    void Promise.allSettled(
+      createdNetworkIds.slice(0, 64).map((netId) =>
+        probeAssetImmediate(netId, { suppressAlerts: true }),
+      ),
+    );
+  }
+
+  return {
+    status: 201,
+    result: {
+      cadastrados,
+      ignorados,
+      erros,
+      resumo: {
+        total_enviados: dispositivos.length,
+        total_cadastrados: cadastrados.length,
+        total_ignorados: ignorados.length,
+        total_erros: erros.length,
+      },
+    },
+  };
 }

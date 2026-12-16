@@ -2,6 +2,17 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.3] - 2026-12-16
+
+### Adicionado
+- **Seleção Individual e Cadastro em Lote na Descoberta ARP (`src/components/DiscoveryInventoryView.tsx`, `src/components/BatchRegisterModal.tsx`, `src/utils/batchRegistration.ts`):**
+  - Coluna de checkboxes à esquerda na tabela **Dispositivos Descobertos na Rede Local** (e nos cards mobile) com checkbox de cabeçalho em estado `indeterminate` para marcar/desmarcar todos os pendentes da página/filtro atual, desabilitação automática com tooltip `"Já cadastrado no inventário"` para ativos existentes e persistência pela chave MAC/IP durante streaming SSE, paginação e filtro rápido.
+  - Barra contextual acima da tabela exibindo contador dinâmico (`N dispositivos selecionados`), botão primário **`Cadastrar Selecionados (N)`** e **`Limpar Seleção`**.
+  - Modal **Cadastro em Lote** com lista recolhível de selecionados (nomes automáticos editáveis no padrão `hostname` → `{Fabricante}-{UltimoOcteto}` → `Ativo-{IP}` e botão `×` para remover antes de confirmar), Grupo de Ativos, Localização/Setor opcional, Tipo de Monitoramento (`Somente Ping`, `Telemetria SNMP + Ping` com Versão/Community/Porta e `Telemetria Cliente + Ping`), Tipo de Alerta (`Somente na Tela` ou `Tela + E-mail`) e monitoramento automático.
+- **Endpoint Transacional de Cadastro em Lote & Auditoria (`src/server/inventoryService.ts`, `server.ts`):**
+  - Novo endpoint `POST /api/ativos/cadastro-lote` (e alias `POST /api/inventory/batch`, restritos a `admin` e `operador`) com transação SQLite atômica, validação/idempotência por MAC/IP retornando `{ cadastrados, ignorados, erros, resumo }`, sondagem inicial em segundo plano e registro em `auditoria_logs` (`operacao: "CADASTRO_LOTE"` com `community` mascarada).
+  - Suíte de testes unitários `src/utils/batchRegistration.test.ts` (`54/54` testes aprovados).
+
 ## [1.1.9.2] - 2026-12-15
 
 ### Adicionado

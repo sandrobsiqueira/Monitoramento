@@ -11,6 +11,8 @@ import type {
   AuditLogListResponse,
   AuthSessionResponse,
   AuthStatusResponse,
+  BatchRegisterAssetsPayload,
+  BatchRegisterAssetsResponse,
   DiscoveredDevice,
   EmailOutboxItem,
   IncidentLog,
@@ -618,6 +620,13 @@ export const api = {
   listInventory(grupoId?: string): Promise<{ assets: InventoryAsset[] }> {
     const qs = grupoId && grupoId !== 'todos' ? `?grupo_id=${encodeURIComponent(grupoId)}` : '';
     return request<{ assets: InventoryAsset[] }>(`/api/inventory${qs}`);
+  },
+
+  registerAssetsBatch(payload: BatchRegisterAssetsPayload): Promise<BatchRegisterAssetsResponse> {
+    return request<BatchRegisterAssetsResponse>('/api/ativos/cadastro-lote', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   // Asset Groups
