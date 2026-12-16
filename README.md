@@ -116,10 +116,35 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 ---
 
 ## Principais Recursos do NetPulse Local
-- **Monitoramento em Tempo Real:** Ping ICMP, Telemetria Cliente + Ping, SNMP v1/v2c multi-fabricante (Aruba/HP, Ruckus/Brocade, Cisco, Enterasys/Extreme, FortiGate, Nobreaks/UPS RFC 1628/APC e Câmeras IP).
+- **Monitoramento em Tempo Real:** Ping ICMP, Telemetria Cliente + Ping, SNMP v1/v2c multi-fabricante (Aruba/HP, Ruckus/Brocade, Cisco, Enterasys/Extreme, FortiGate, Nobreaks/UPS RFC 1628/APC e Câmeras IP), lista unificada em **Ativos - Monitoramento ICMP** e controle visual individual da coluna **Telemetria** (`Visível`/`Oculta`) sem afetar a coleta.
+- **Painel NOC / Wallboard (`/painel`):** Visão de alta densidade sem menu lateral, 4 KPIs clicáveis na coluna fixa esquerda, faixas horizontais ultracompactas em 1 a 6 colunas (`Auto` ou fixas no rodapé), cores de alarme NOC, modo Tela Cheia (`Fullscreen`), priorização de falhas no topo e Drawer deslizante de telemetria (`ESC`).
+- **Dashboard Hardware da Máquina & Agente Cliente (`System Monitor`):** Leitura profunda de sensores via **LibreHardwareMonitor** embutido em modo silencioso (CPU/núcleos, temperatura real em °C, RAM/Virtual, GPUs/VRAM, Discos `Disk (U/T)` + SMART, Placa-mãe/Fans/Voltagens, Rede e Bateria) com envio contínuo na porta `3010` → servidor `3000`.
 - **Descoberta ARP & Inventário:** Motor nativo Win32 `SendARP` com streaming ao vivo (SSE), perfis de velocidade (`Leve 32`, `Normal 64`, `Turbo 128`), varredura por CIDR (`/8` a `/30`), Máscara Decimal (`255.255.240.0`) ou Faixa Específica de IPs (Início–Fim), Faixas Favoritas em 1 clique, filtro instantâneo durante a busca, botões Iniciar/Parar/Limpar, paginação numerada, identificação OUI de fabricante, coleta SNMP no cadastro e exportações **CSV/Excel** e **PDF**.
 - **Grupos de Ativos & Ações em Massa:** Grade visual de ícones de rede, filtros dinâmicos por grupo e operações em lote.
 - **Alertas SMTP, Falhas e Auditoria:** Configuração de servidor SMTP com senha criptografada (`AES-256-GCM`) e teste de envio, histórico deduplicado `logs_falhas_ativos` e trilha imutável `auditoria_logs`.
+
+---
+
+## Controle de Acesso (RBAC)
+
+| Perfil (`role`) | Acesso no Frontend | Permissões no Backend (API) |
+| --- | --- | --- |
+| **Administração (`admin`)** | Acesso total (todas as telas + abertura do `/painel` em nova aba). | Leitura e escrita em todos os endpoints, gestão de usuários e configurações SMTP. |
+| **Operação (`operador`)** | Monitoramento, Hardware, Ativos, Descoberta ARP & Inventário, Grupos, Logs e `/painel`. | Gestão de ativos, grupos, descoberta ARP, monitoramento, testes SNMP e leitura de logs/auditoria (`403` em gestão de usuários e escrita de SMTP). |
+| **Monitoramento (`monitoramento`)** | **Exclusivo ao Painel NOC (`/painel`)** — redirecionado automaticamente no login e bloqueado nas demais rotas. | Somente leitura de ativos (`GET /api/assets`), grupos (`GET /api/groups`), snapshot/telemetria (`GET /api/monitoring/*`) e histórico de falhas (`GET /api/logs`, `GET /api/logs/falhas`). Todos os endpoints administrativos e de escrita retornam **`403 Forbidden`**. |
+
+---
+
+## Principais Rotas & Endpoints da API
+
+| Área | Endpoints Principais |
+| --- | --- |
+| **Autenticação & Sessão** | `GET /api/auth/status`, `POST /api/auth/login` (define cookie `HttpOnly`), `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/auth/agent-session` |
+| **Monitoramento & Painel NOC** | `GET /api/monitoring/snapshot`, `GET /api/monitoring/assets/:id/history`, `POST /api/monitoring/check-all`, `POST /api/monitoring/engine`, `GET /api/logs/falhas` |
+| **Ativos, Grupos & SNMP** | `GET/POST/PUT/DELETE /api/assets`, `GET/POST/PUT/DELETE /api/groups`, `POST /api/snmp/test` |
+| **Descoberta ARP & Inventário** | `POST /api/discovery/scan/stream` (SSE), `POST /api/discovery/scan`, `POST /api/arp-scan/parar`, `GET/POST/PUT/DELETE /api/arp-scan/favoritos`, `GET/POST/PUT/DELETE /api/inventory` |
+| **Hardware & Agente Cliente** | `GET /api/hardware/maquina`, `POST /api/telemetry/ingest`, `GET/PUT /api/agent/config`, `POST /api/agent/test-connection` |
+| **SMTP & Auditoria** | `GET/PUT /api/configuracoes/smtp`, `POST /api/configuracoes/smtp/testar`, `GET /api/audit` |
 
 ---
 
@@ -134,13 +159,21 @@ npm.cmd install
 ```powershell
 npm.cmd run dev
 ```
-Acesse `http://localhost:3000`.
+- Painel Administrativo: `http://localhost:3000`
+- Painel NOC (Wallboard): `http://localhost:3000/painel` (ou pelo item **Painel** na barra lateral)
 
 ### 3. Iniciar o Cliente System Monitor (`NETPULSE_MODE=agent`, porta `3010`)
 ```powershell
 npm.cmd run dev:agent
 ```
 Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem login).
+
+### 4. Validar Lint, Build e Testes Automatizados
+```powershell
+npm.cmd run lint
+npm.cmd run build
+npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
+```
 
 ---
 
