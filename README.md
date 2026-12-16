@@ -1,16 +1,28 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.3`  
+**Versão Atual:** `v1.1.9.4`  
 **Autor:** Sandro B. Siqueira
 
-O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.3.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.3.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.4.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.4.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9.3`
+## Novidades da Versão `1.1.9.4`
+
+### Barra de Indicadores Reposicionável no Painel NOC (`/painel`)
+- **Ícone Seletor de Posição (4 Posições):** novo botão compacto ao lado do ícone de **Tela Cheia (Fullscreen)** no Painel NOC (`PanelLeft`, `PanelTop`, `PanelRight`, `PanelBottom`), permitindo posicionar a barra de indicadores em qualquer borda da tela conforme a orientação do monitor (landscape, ultrawide ou vertical):
+  - **Esquerda (`left` — padrão):** coluna lateral fixa à esquerda com os 4 KPIs empilhados + Tema e Encerrar Sessão.
+  - **Em cima (`top`):** barra horizontal compacta com os 4 KPIs lado a lado (`4 colunas`) no topo, liberando 100% da largura da tela para a grade de ativos.
+  - **Direita (`right`):** coluna lateral fixa à direita.
+  - **Embaixo (`bottom`):** barra horizontal fixa na base da tela com os 4 KPIs lado a lado, destacando a grade de ativos no topo em largura total.
+- **Persistência por Monitor:** a preferência escolhida é salva automaticamente em `localStorage` (`netpulse_painel_dock_position`), preservada em recarregamentos (`F5`) e validada na suíte unitária (`src/utils/painelNoc.test.ts`).
+
+---
+
+## Resumo da Versão `1.1.9.3`
 
 ### Seleção Individual e Cadastro em Lote na Descoberta ARP & Inventário
 - **Coluna de Checkboxes & Persistência de Seleção:** nova coluna de seleção à esquerda da tabela **Dispositivos Descobertos na Rede Local** (e nos cards mobile) com checkbox no cabeçalho em estado `indeterminate` para marcar/desmarcar todos os dispositivos **pendentes** da página/filtro atual. Dispositivos já cadastrados exibem o checkbox desabilitado (`"Já cadastrado no inventário"`), e a seleção é preservada pela chave MAC/IP durante streaming SSE, paginação numerada e filtro rápido ao vivo.
@@ -132,7 +144,7 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 
 ## Principais Recursos do NetPulse Local
 - **Monitoramento em Tempo Real:** Ping ICMP, Telemetria Cliente + Ping, SNMP v1/v2c multi-fabricante (Aruba/HP, Ruckus/Brocade, Cisco, Enterasys/Extreme, FortiGate, Nobreaks/UPS RFC 1628/APC e Câmeras IP), lista unificada em **Ativos - Monitoramento ICMP** e controle visual individual da coluna **Telemetria** (`Visível`/`Oculta`) sem afetar a coleta.
-- **Painel NOC / Wallboard (`/painel`):** Visão de alta densidade sem menu lateral, 4 KPIs clicáveis na coluna fixa esquerda, faixas horizontais ultracompactas em 1 a 6 colunas (`Auto` ou fixas no rodapé), cores de alarme NOC, modo Tela Cheia (`Fullscreen`), priorização de falhas no topo e Drawer deslizante de telemetria (`ESC`).
+- **Painel NOC / Wallboard (`/painel`):** Visão de alta densidade sem menu lateral, 4 KPIs clicáveis em barra reposicionável (**Esquerda**, **Em cima**, **Direita** ou **Embaixo**, salva em `localStorage`), faixas horizontais ultracompactas em 1 a 6 colunas (`Auto` ou fixas no rodapé), cores de alarme NOC, modo Tela Cheia (`Fullscreen`), priorização de falhas no topo e Drawer deslizante de telemetria (`ESC`).
 - **Dashboard Hardware da Máquina & Agente Cliente (`System Monitor`):** Leitura profunda de sensores via **LibreHardwareMonitor** embutido em modo silencioso (CPU/núcleos, temperatura real em °C, RAM/Virtual, GPUs/VRAM, Discos `Disk (U/T)` + SMART, Placa-mãe/Fans/Voltagens, Rede e Bateria) com envio contínuo na porta `3010` → servidor `3000`.
 - **Descoberta ARP & Inventário:** Motor nativo Win32 `SendARP` com streaming ao vivo (SSE), perfis de velocidade (`Leve 32`, `Normal 64`, `Turbo 128`), varredura por CIDR (`/8` a `/30`), Máscara Decimal (`255.255.240.0`) ou Faixa Específica de IPs (Início–Fim), Faixas Favoritas em 1 clique, filtro instantâneo durante a busca, botões Iniciar/Parar/Limpar, paginação numerada, identificação OUI de fabricante, coleta SNMP no cadastro e exportações **CSV/Excel** e **PDF**.
 - **Grupos de Ativos & Ações em Massa:** Grade visual de ícones de rede, filtros dinâmicos por grupo e operações em lote.
@@ -192,21 +204,21 @@ npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.te
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.3`)
+## Como Gerar os Instaladores Windows (`1.1.9.4`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.3.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.4.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.3.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.4.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.3.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.3.exe`
+- `release/NetPulse-Local-Setup-1.1.9.4.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.4.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

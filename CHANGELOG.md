@@ -2,6 +2,13 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.4] - 2026-12-16
+
+### Adicionado
+- **Barra de Indicadores Reposicionável no Painel NOC (`/painel`):**
+  - Novo botão de ícone ao lado de **Tela Cheia (Fullscreen)** em `src/components/PainelNocView.tsx` permitindo alternar a posição da barra de KPIs entre **Esquerda**, **Em cima (Superior)**, **Direita** e **Embaixo (Inferior)** para adaptar o telão a monitores horizontais, ultrawide ou verticais.
+  - Adaptação automática entre layout vertical (`lg:w-64`) e layout horizontal compacto (`4 colunas` lado a lado em `top`/`bottom`), com persistência em `localStorage` (`netpulse_painel_dock_position`) e testes unitários em `src/utils/painelNoc.test.ts`.
+
 ## [1.1.9.3] - 2026-12-16
 
 ### Adicionado

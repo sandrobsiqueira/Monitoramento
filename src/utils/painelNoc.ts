@@ -3,13 +3,21 @@ import type { AssetStatus, NetworkAsset, UserRole } from '../types/models';
 export const PAINEL_COLUMNS_STORAGE_KEY = 'netpulse_painel_columns';
 export const PAINEL_PAGE_SIZE_STORAGE_KEY = 'netpulse_painel_page_size';
 export const PAINEL_SORT_FAULTS_STORAGE_KEY = 'netpulse_painel_sort_faults';
+export const PAINEL_DOCK_STORAGE_KEY = 'netpulse_painel_dock_position';
 
 export type PainelColumnOption = 'auto' | 1 | 2 | 3 | 4 | 5 | 6;
 export type PainelPageSizeOption = 'all' | 24 | 48 | 96 | 144;
 export type PainelKpiFilter = 'todos' | 'online' | 'alerta' | 'offline' | 'falha';
+export type PainelDockPosition = 'left' | 'top' | 'right' | 'bottom';
 
 export const VALID_PAINEL_COLUMNS: readonly PainelColumnOption[] = ['auto', 1, 2, 3, 4, 5, 6];
 export const VALID_PAINEL_PAGE_SIZES: readonly PainelPageSizeOption[] = ['all', 24, 48, 96, 144];
+export const VALID_PAINEL_DOCK_POSITIONS: readonly PainelDockPosition[] = [
+  'left',
+  'top',
+  'right',
+  'bottom',
+];
 
 export function isPainelPathname(pathname: string): boolean {
   return /^\/painel(\/|$)/i.test(pathname.trim());
@@ -96,6 +104,31 @@ export function savePainelSortFaults(enabled: boolean): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PAINEL_SORT_FAULTS_STORAGE_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function parsePainelDockPosition(raw: string | null): PainelDockPosition {
+  if (raw === 'left' || raw === 'top' || raw === 'right' || raw === 'bottom') {
+    return raw;
+  }
+  return 'left';
+}
+
+export function loadPainelDockPosition(): PainelDockPosition {
+  if (typeof window === 'undefined') return 'left';
+  try {
+    return parsePainelDockPosition(window.localStorage.getItem(PAINEL_DOCK_STORAGE_KEY));
+  } catch {
+    return 'left';
+  }
+}
+
+export function savePainelDockPosition(pos: PainelDockPosition): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PAINEL_DOCK_STORAGE_KEY, pos);
   } catch {
     // ignore storage errors
   }

@@ -4,7 +4,7 @@ import path from 'path';
 
 const rootDir = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const version = pkg.version || '1.1.9.3';
+const version = pkg.version || '1.1.9.4';
 const versionParts = version.split('-')[0].split('.').slice(0, 4);
 while (versionParts.length < 4) versionParts.push('0');
 const winVersion = versionParts.join('.');

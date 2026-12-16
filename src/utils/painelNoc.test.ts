@@ -7,6 +7,7 @@ import {
   isPainelPathname,
   isRoleRestrictedToPainel,
   parsePainelColumns,
+  parsePainelDockPosition,
   parsePainelPageSize,
   resolvePostLoginPathname,
   sortPainelAssets,
@@ -99,5 +100,14 @@ describe('painelNoc — RBAC, roteamento, colunas e ordenação NOC', () => {
   it('gera paginação numerada com reticências para muitas páginas', () => {
     assert.deepEqual(getVisiblePageNumbers(1, 3), [1, 2, 3]);
     assert.deepEqual(getVisiblePageNumbers(5, 10), [1, 'ellipsis', 4, 5, 6, 'ellipsis', 10]);
+  });
+
+  it('valida posição de encaixe da barra de indicadores (left, top, right, bottom)', () => {
+    assert.equal(parsePainelDockPosition(null), 'left');
+    assert.equal(parsePainelDockPosition('left'), 'left');
+    assert.equal(parsePainelDockPosition('top'), 'top');
+    assert.equal(parsePainelDockPosition('right'), 'right');
+    assert.equal(parsePainelDockPosition('bottom'), 'bottom');
+    assert.equal(parsePainelDockPosition('center'), 'left');
   });
 });

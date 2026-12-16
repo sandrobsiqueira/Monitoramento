@@ -67,7 +67,7 @@ namespace NetPulseSetup
                 }
             }
             catch { }
-            return "1.1.9.3";
+            return "1.1.9.4";
         }
 
         private void InitializeUi()

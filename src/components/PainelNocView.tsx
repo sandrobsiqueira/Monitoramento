@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowUpDown,
   BarChart3,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,10 @@ import {
   Minimize2,
   Moon,
   Network,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  PanelTop,
   Pause,
   Play,
   RefreshCw,
@@ -34,15 +39,18 @@ import {
   getPainelGridClass,
   getVisiblePageNumbers,
   loadPainelColumns,
+  loadPainelDockPosition,
   loadPainelPageSize,
   loadPainelSortFaults,
   savePainelColumns,
+  savePainelDockPosition,
   savePainelPageSize,
   savePainelSortFaults,
   sortPainelAssets,
   VALID_PAINEL_COLUMNS,
   VALID_PAINEL_PAGE_SIZES,
   type PainelColumnOption,
+  type PainelDockPosition,
   type PainelKpiFilter,
   type PainelPageSizeOption,
 } from '../utils/painelNoc';
@@ -101,6 +109,9 @@ export function PainelNocView({
   const [columns, setColumns] = useState<PainelColumnOption>(loadPainelColumns);
   const [pageSize, setPageSize] = useState<PainelPageSizeOption>(loadPainelPageSize);
   const [sortFaultsFirst, setSortFaultsFirst] = useState<boolean>(loadPainelSortFaults);
+  const [dockPosition, setDockPosition] = useState<PainelDockPosition>(loadPainelDockPosition);
+  const [dockMenuOpen, setDockMenuOpen] = useState(false);
+  const dockMenuRef = useRef<HTMLDivElement | null>(null);
   const [page, setPage] = useState(1);
   const [checkingAll, setCheckingAll] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -112,6 +123,24 @@ export function PainelNocView({
     document.addEventListener('fullscreenchange', handleFsChange);
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
+
+  useEffect(() => {
+    if (!dockMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (dockMenuRef.current && !dockMenuRef.current.contains(e.target as Node)) {
+        setDockMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDockMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [dockMenuOpen]);
 
   const allAssets = snapshot?.assets ?? [];
   const summary = snapshot?.summary ?? {
@@ -202,6 +231,55 @@ export function PainelNocView({
     });
   }
 
+  function handleChangeDockPosition(next: PainelDockPosition) {
+    setDockPosition(next);
+    savePainelDockPosition(next);
+    setDockMenuOpen(false);
+  }
+
+  const dockOptions: Array<{
+    id: PainelDockPosition;
+    label: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'left', label: 'Esquerda', Icon: PanelLeft },
+    { id: 'top', label: 'Em cima (Superior)', Icon: PanelTop },
+    { id: 'right', label: 'Direita', Icon: PanelRight },
+    { id: 'bottom', label: 'Embaixo (Inferior)', Icon: PanelBottom },
+  ];
+  const ActiveDockIcon =
+    dockOptions.find((opt) => opt.id === dockPosition)?.Icon ?? PanelLeft;
+  const isHorizontalDock = dockPosition === 'top' || dockPosition === 'bottom';
+  const bodyLayoutClass =
+    dockPosition === 'right'
+      ? 'flex-1 flex flex-col lg:flex-row-reverse min-h-0'
+      : dockPosition === 'top'
+        ? 'flex-1 flex flex-col min-h-0'
+        : dockPosition === 'bottom'
+          ? 'flex-1 flex flex-col-reverse min-h-0'
+          : 'flex-1 flex flex-col lg:flex-row min-h-0';
+  const dockAsideClass =
+    dockPosition === 'top'
+      ? 'w-full bg-white border-b border-slate-200 flex flex-col lg:flex-row lg:items-stretch shrink-0'
+      : dockPosition === 'bottom'
+        ? 'w-full bg-white border-t border-slate-200 flex flex-col lg:flex-row lg:items-stretch shrink-0 sticky bottom-0 z-20'
+        : dockPosition === 'right'
+          ? 'w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-l border-slate-200 flex flex-col shrink-0 lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)]'
+          : 'w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0 lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)]';
+  const kpiGridClass = isHorizontalDock
+    ? 'flex-1 p-2.5 sm:px-4 grid grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch'
+    : 'flex-1 overflow-y-auto p-3 sm:p-4 grid grid-cols-2 lg:grid-cols-1 gap-3 content-start';
+  const kpiCardPadding = isHorizontalDock ? 'p-2.5 sm:px-3.5 sm:py-2.5' : 'p-3.5';
+  const kpiNumberClass = isHorizontalDock
+    ? 'mt-0.5 font-display text-2xl font-bold tabular-nums leading-none'
+    : 'mt-1 font-display text-3xl font-bold tabular-nums leading-none';
+  const kpiSubtitleClass = isHorizontalDock
+    ? 'mt-1 text-[11px] text-slate-500 truncate'
+    : 'mt-2 text-[11px] text-slate-500 truncate';
+  const dockActionsClass = isHorizontalDock
+    ? 'p-2.5 sm:px-3 border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-row lg:flex-col justify-center gap-2 shrink-0 lg:w-44'
+    : 'p-3 border-t border-slate-200 space-y-2 shrink-0';
+
   async function handleRefreshAction() {
     setCheckingAll(true);
     try {
@@ -283,28 +361,28 @@ export function PainelNocView({
         </div>
       </header>
 
-      {/* Corpo Principal: Coluna Esquerda Fixa (KPIs) + Área Principal de Monitoramento */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-        {/* B. Coluna Esquerda Fixa (Indicadores / Alarmes) */}
+      {/* Corpo Principal: Barra de Indicadores (Esquerda / Cima / Direita / Baixo) + Área de Monitoramento */}
+      <div className={bodyLayoutClass}>
+        {/* B. Barra de Indicadores / Alarmes (Reposicionável) */}
         <aside
           aria-label="Indicadores de Monitoramento"
-          className="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0 lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)]"
+          className={dockAsideClass}
         >
-          <div className="flex-1 overflow-y-auto p-3 sm:p-4 grid grid-cols-2 lg:grid-cols-1 gap-3 content-start">
+          <div className={kpiGridClass}>
             {/* KPI 1: Ativos Monitorados */}
             <button
               type="button"
               onClick={() => handleSelectKpiCard('todos')}
               aria-pressed={kpiFilter === 'todos'}
-              className={`w-full text-left rounded-xl border border-slate-200 border-l-4 border-l-sky-600 bg-white p-3.5 transition-all cursor-pointer hover:border-slate-300 ${
+              className={`w-full text-left rounded-xl border border-slate-200 border-l-4 border-l-sky-600 bg-white ${kpiCardPadding} transition-all cursor-pointer hover:border-slate-300 ${
                 kpiFilter === 'todos' ? 'ring-2 ring-sky-500/35 shadow-xs' : ''
               }`}
             >
               <p className="text-xs font-medium text-slate-500">Ativos Monitorados</p>
-              <p className="mt-1 font-display text-3xl font-bold text-slate-900 tabular-nums leading-none">
+              <p className={`${kpiNumberClass} text-slate-900`}>
                 {summary.total}
               </p>
-              <p className="mt-2 text-[11px] text-slate-500 truncate">
+              <p className={kpiSubtitleClass}>
                 {summary.servidores} serv. · {summary.switches} sw. · {summary.perifericos} perif.
               </p>
             </button>
@@ -314,15 +392,15 @@ export function PainelNocView({
               type="button"
               onClick={() => handleSelectKpiCard('online')}
               aria-pressed={kpiFilter === 'online'}
-              className={`w-full text-left rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 bg-white p-3.5 transition-all cursor-pointer hover:border-emerald-300 ${
+              className={`w-full text-left rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 bg-white ${kpiCardPadding} transition-all cursor-pointer hover:border-emerald-300 ${
                 kpiFilter === 'online' ? 'ring-2 ring-emerald-500/35 shadow-xs' : ''
               }`}
             >
               <p className="text-xs font-medium text-slate-500">Operando Normalmente</p>
-              <p className="mt-1 font-display text-3xl font-bold text-emerald-500 tabular-nums leading-none">
+              <p className={`${kpiNumberClass} text-emerald-500`}>
                 {summary.online}
               </p>
-              <p className="mt-2 text-[11px] text-slate-500">Ping e telemetria nominais</p>
+              <p className={kpiSubtitleClass}>Ping e telemetria nominais</p>
             </button>
 
             {/* KPI 3: Em Atenção */}
@@ -330,7 +408,7 @@ export function PainelNocView({
               type="button"
               onClick={() => handleSelectKpiCard('alerta')}
               aria-pressed={kpiFilter === 'alerta'}
-              className={`w-full text-left rounded-xl border border-l-4 border-l-amber-500 p-3.5 transition-all cursor-pointer ${
+              className={`w-full text-left rounded-xl border border-l-4 border-l-amber-500 ${kpiCardPadding} transition-all cursor-pointer ${
                 summary.alerta > 0
                   ? 'bg-amber-50 border-amber-300 shadow-xs'
                   : 'bg-white border-slate-200 hover:border-amber-300'
@@ -342,10 +420,10 @@ export function PainelNocView({
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
                 )}
               </div>
-              <p className="mt-1 font-display text-3xl font-bold text-amber-500 tabular-nums leading-none">
+              <p className={`${kpiNumberClass} text-amber-500`}>
                 {summary.alerta}
               </p>
-              <p className="mt-2 text-[11px] text-slate-500 leading-snug">
+              <p className={kpiSubtitleClass}>
                 CPU, temperatura ou latência alta
               </p>
             </button>
@@ -355,7 +433,7 @@ export function PainelNocView({
               type="button"
               onClick={() => handleSelectKpiCard('offline')}
               aria-pressed={kpiFilter === 'offline'}
-              className={`w-full text-left rounded-xl border border-l-4 border-l-red-500 p-3.5 transition-all cursor-pointer ${
+              className={`w-full text-left rounded-xl border border-l-4 border-l-red-500 ${kpiCardPadding} transition-all cursor-pointer ${
                 summary.offline > 0
                   ? 'bg-red-50 border-red-400 shadow-xs'
                   : 'bg-white border-slate-200 hover:border-red-300'
@@ -369,23 +447,23 @@ export function PainelNocView({
                   </span>
                 )}
               </div>
-              <p className="mt-1 font-display text-3xl font-bold text-red-500 tabular-nums leading-none">
+              <p className={`${kpiNumberClass} text-red-500`}>
                 {summary.offline}
               </p>
-              <p className="mt-2 text-[11px] text-slate-500">Registrados no banco local</p>
+              <p className={kpiSubtitleClass}>Registrados no banco local</p>
             </button>
           </div>
 
-          {/* Rodapé da Coluna Esquerda: Tema + Encerrar Sessão */}
-          <div className="p-3 border-t border-slate-200 space-y-2 shrink-0">
+          {/* Controles da Barra de Indicadores: Tema + Encerrar Sessão */}
+          <div className={dockActionsClass}>
             <button
               type="button"
               onClick={onToggleTheme}
               aria-pressed={isDark}
               aria-label={isDark ? 'Alternar para tema claro' : 'Alternar para tema escuro'}
-              className="w-full min-h-[38px] flex items-center justify-between px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              className="flex-1 lg:flex-none w-full min-h-[36px] flex items-center justify-between px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <span className="flex items-center gap-2.5">
+              <span className="flex items-center gap-2">
                 {isDark ? (
                   <Moon className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
                 ) : (
@@ -395,7 +473,7 @@ export function PainelNocView({
               </span>
               <span
                 aria-hidden="true"
-                className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
                   isDark ? 'bg-sky-600 justify-end' : 'bg-slate-300 justify-start'
                 }`}
               >
@@ -406,9 +484,9 @@ export function PainelNocView({
             <button
               type="button"
               onClick={onLogout}
-              className="w-full min-h-[38px] flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              className="flex-1 lg:flex-none w-full min-h-[36px] flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Encerrar Sessão</span>
             </button>
           </div>
@@ -570,6 +648,60 @@ export function PainelNocView({
                   />
                   <span>{checkingAll ? 'Verificando...' : 'Verificar Rede Agora'}</span>
                 </button>
+
+                {/* Seletor de Posição da Barra de Indicadores (Esquerda / Cima / Direita / Baixo) */}
+                <div ref={dockMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setDockMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={dockMenuOpen}
+                    aria-label="Posição da barra de indicadores"
+                    title="Posição da barra de indicadores (Esquerda, Em cima, Direita, Embaixo)"
+                    className={`min-h-[36px] w-9 flex items-center justify-center rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                      dockMenuOpen
+                        ? 'border-sky-300 bg-sky-50 text-sky-700'
+                        : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <ActiveDockIcon className="w-4 h-4" aria-hidden="true" />
+                  </button>
+
+                  {dockMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Escolher posição da barra de indicadores"
+                      className="absolute right-0 mt-1.5 w-48 rounded-xl border border-slate-200 bg-white shadow-lg p-1.5 z-40 space-y-0.5"
+                    >
+                      <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        Posição da Barra
+                      </p>
+                      {dockOptions.map(({ id, label, Icon }) => {
+                        const active = dockPosition === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => handleChangeDockPosition(id)}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-sky-50 text-sky-700 font-semibold'
+                                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>{label}</span>
+                            </span>
+                            {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <button
                   type="button"
