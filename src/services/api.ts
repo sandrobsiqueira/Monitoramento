@@ -56,7 +56,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
 
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
   if (!res.ok) {
     let errorMessage = `Erro HTTP ${res.status}`;
     try {
@@ -73,6 +73,14 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   getAuthStatus(): Promise<AuthStatusResponse> {
     return request<AuthStatusResponse>('/api/auth/status');
+  },
+
+  getCurrentSession(): Promise<{ user: UserRecord }> {
+    return request<{ user: UserRecord }>('/api/auth/me');
+  },
+
+  logout(): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
   },
 
   getAgentSession(): Promise<AuthSessionResponse> {

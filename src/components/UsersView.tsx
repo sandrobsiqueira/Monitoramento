@@ -191,7 +191,7 @@ export function UsersView({ currentUserId, createSignal }: UsersViewProps) {
         <div>
           <p className="font-semibold text-slate-900">3. Monitoramento</p>
           <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
-            Acesso de visualização em tempo real à telemetria dos ativos e consulta aos registros de inatividade.
+            Acesso exclusivo em modo somente leitura ao Painel NOC (/painel): visualização em tempo real dos ativos, telemetria e histórico de falhas.
           </p>
         </div>
       </div>

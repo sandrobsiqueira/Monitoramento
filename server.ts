@@ -140,6 +140,42 @@ function getConfiguredEnvAdminPasscode(): string | null {
   return val && val.length > 0 ? val : null;
 }
 
+const SESSION_COOKIE_NAME = 'netpulse_session';
+const SESSION_COOKIE_MAX_AGE_SEC = 12 * 60 * 60;
+
+function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`,
+  );
+}
+
+function clearSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+  );
+}
+
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   // No modo cliente (NETPULSE_MODE=agent), autentica automaticamente requisições vindas de loopback ou LAN privada (RFC 1918)
   if (isAgentMode() && isLoopbackOrPrivateLanIp(extractRequestClientIp(req))) {
@@ -148,14 +184,24 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     return;
   }
 
+  let token: string | null = null;
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
+  if (header && header.startsWith('Bearer ')) {
+    token = header.slice('Bearer '.length).trim();
+  } else {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    if (cookies[SESSION_COOKIE_NAME]) {
+      token = cookies[SESSION_COOKIE_NAME];
+    }
+  }
+
+  if (!token) {
     res.status(401).json({ error: 'Autenticação necessária.' });
     return;
   }
-  const token = header.slice('Bearer '.length).trim();
   const payload = verifySessionToken(token);
   if (!payload) {
+    clearSessionCookie(res);
     res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
     return;
   }
@@ -163,6 +209,7 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     .prepare('SELECT * FROM users WHERE id = ? AND active = 1')
     .get(payload.uid) as RawUserRow | undefined;
   if (!row) {
+    clearSessionCookie(res);
     res.status(401).json({ error: 'Usuário inativo ou não encontrado.' });
     return;
   }
@@ -288,6 +335,7 @@ app.post('/api/auth/bootstrap-admin', (req: Request, res: Response) => {
       login_id: user.login_id,
       role: user.role,
     });
+    setSessionCookie(res, token);
     res.status(201).json({ token, user });
   } catch {
     res.status(409).json({
@@ -336,6 +384,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
       login_id: user.login_id,
       role: user.role,
     });
+    setSessionCookie(res, token);
     res.json({ token, user });
     return;
   }
@@ -355,7 +404,13 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     login_id: user.login_id,
     role: user.role,
   });
+  setSessionCookie(res, token);
   res.json({ token, user });
+});
+
+app.post('/api/auth/logout', (_req: Request, res: Response) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -1228,6 +1283,7 @@ app.get('/api/monitoring/snapshot', requireAuth, (req: AuthenticatedRequest, res
 app.post(
   '/api/monitoring/check-all',
   requireAuth,
+  requireRoles('admin', 'operador'),
   async (_req: AuthenticatedRequest, res: Response) => {
     await probeAllAssetsNow();
     res.json(buildMonitoringSnapshot());
@@ -1318,6 +1374,7 @@ app.post(
 app.post(
   '/api/assets/:id/ping',
   requireAuth,
+  requireRoles('admin', 'operador'),
   async (req: AuthenticatedRequest, res: Response) => {
     const assetId = Number(req.params.id);
     if (!Number.isInteger(assetId) || assetId <= 0) {
@@ -1356,6 +1413,7 @@ app.post(
 app.delete(
   '/api/monitoring/alerts/:assetId',
   requireAuth,
+  requireRoles('admin', 'operador'),
   (req: AuthenticatedRequest, res: Response) => {
     const assetId = Number(req.params.assetId);
     if (Number.isInteger(assetId) && assetId > 0) {
@@ -1726,7 +1784,7 @@ app.post(
   },
 );
 
-app.get('/api/export/python-agent', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/export/python-agent', requireAuth, requireRoles('admin', 'operador'), (_req: AuthenticatedRequest, res: Response) => {
   const rows = db.prepare('SELECT * FROM network_assets ORDER BY id ASC').all() as RawAssetRow[];
   const script = buildPythonLocalScript(rows.map(mapAssetRow));
   res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
@@ -1736,11 +1794,11 @@ app.get('/api/export/python-agent', requireAuth, (_req: AuthenticatedRequest, re
 
 // ---------- ARP DISCOVERY & INVENTORY ROUTES ----------
 
-app.get('/api/discovery/subnets', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/discovery/subnets', requireAuth, requireRoles('admin', 'operador'), (_req: AuthenticatedRequest, res: Response) => {
   res.json(detectLocalSubnets());
 });
 
-app.get('/api/discovery/last', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/discovery/last', requireAuth, requireRoles('admin', 'operador'), (_req: AuthenticatedRequest, res: Response) => {
   res.json({ result: getLastArpScanResult() });
 });
 
@@ -1934,12 +1992,12 @@ const handleDeleteScanFavorite = (req: AuthenticatedRequest, res: Response) => {
   res.json({ deleted: true });
 };
 
-app.get('/api/arp-scan/favoritos', requireAuth, handleListScanFavorites);
+app.get('/api/arp-scan/favoritos', requireAuth, requireRoles('admin', 'operador'), handleListScanFavorites);
 app.post('/api/arp-scan/favoritos', requireAuth, requireRoles('admin', 'operador'), handleCreateScanFavorite);
 app.put('/api/arp-scan/favoritos/:id', requireAuth, requireRoles('admin', 'operador'), handleUpdateScanFavorite);
 app.delete('/api/arp-scan/favoritos/:id', requireAuth, requireRoles('admin', 'operador'), handleDeleteScanFavorite);
 
-app.get('/api/discovery/favorites', requireAuth, handleListScanFavorites);
+app.get('/api/discovery/favorites', requireAuth, requireRoles('admin', 'operador'), handleListScanFavorites);
 app.post('/api/discovery/favorites', requireAuth, requireRoles('admin', 'operador'), handleCreateScanFavorite);
 app.put('/api/discovery/favorites/:id', requireAuth, requireRoles('admin', 'operador'), handleUpdateScanFavorite);
 app.delete('/api/discovery/favorites/:id', requireAuth, requireRoles('admin', 'operador'), handleDeleteScanFavorite);
@@ -1976,7 +2034,7 @@ app.post(
   },
 );
 
-app.get('/api/inventory', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+app.get('/api/inventory', requireAuth, requireRoles('admin', 'operador'), (req: AuthenticatedRequest, res: Response) => {
   const grupoFilter = typeof req.query.grupo_id === 'string' ? req.query.grupo_id : undefined;
   res.json({ assets: listInventoryAssets(grupoFilter) });
 });
@@ -2169,7 +2227,7 @@ app.delete(
 
 // ---------- AUDIT LOGS ROUTE (SOMENTE LEITURA / IMUTÁVEL) ----------
 
-app.get('/api/audit', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+app.get('/api/audit', requireAuth, requireRoles('admin', 'operador'), (req: AuthenticatedRequest, res: Response) => {
   const result = listAuditLogs({
     entidade: typeof req.query.entidade === 'string' ? req.query.entidade : undefined,
     acao: typeof req.query.acao === 'string' ? req.query.acao : undefined,
@@ -2184,7 +2242,7 @@ app.get('/api/audit', requireAuth, (req: AuthenticatedRequest, res: Response) =>
 
 // ---------- HARDWARE DA MÁQUINA (TELEMETRIA PROFUNDA EM TEMPO REAL) ----------
 
-app.get('/api/hardware/maquina', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+app.get('/api/hardware/maquina', requireAuth, requireRoles('admin', 'operador'), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const rawAtivoId = req.query.ativo_id;
     const ativoId =
@@ -2209,11 +2267,11 @@ app.get('/api/hardware/maquina', requireAuth, async (req: AuthenticatedRequest, 
 
 // ---------- SYSTEM MONITOR (CONFIGURAÇÃO LOCAL DO AGENTE & ENVIO DE TELEMETRIA) ----------
 
-app.get('/api/agent/config', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/agent/config', requireAuth, requireRoles('admin', 'operador'), (_req: AuthenticatedRequest, res: Response) => {
   res.json(getAgentConfigAndStatus());
 });
 
-app.put('/api/agent/config', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/agent/config', requireAuth, requireRoles('admin', 'operador'), (req: AuthenticatedRequest, res: Response) => {
   const body = req.body ?? {};
   const result = saveAgentConfig({
     enabled: body.enabled !== undefined ? Boolean(body.enabled) : true,
@@ -2235,7 +2293,7 @@ app.put('/api/agent/config', requireAuth, (req: AuthenticatedRequest, res: Respo
   res.json(result.response);
 });
 
-app.post('/api/agent/test-connection', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/agent/test-connection', requireAuth, requireRoles('admin', 'operador'), async (req: AuthenticatedRequest, res: Response) => {
   const body = req.body && Object.keys(req.body).length > 0 ? req.body : undefined;
   const result = await testAgentServerConnection(
     body

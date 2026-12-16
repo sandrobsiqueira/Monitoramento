@@ -21,7 +21,13 @@ import { AssetsView } from './components/AssetsView';
 import { UsersView } from './components/UsersView';
 import { LogsView } from './components/LogsView';
 import { SystemSettingsView } from './components/SystemSettingsView';
+import { PainelNocView } from './components/PainelNocView';
 import { useTheme } from './hooks/useTheme';
+import {
+  isPainelPathname,
+  isRoleRestrictedToPainel,
+  resolvePostLoginPathname,
+} from './utils/painelNoc';
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -30,6 +36,9 @@ export default function App() {
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [isAgentShellMode, setIsAgentShellMode] = useState(false);
   const [user, setUser] = useState<UserRecord | null>(null);
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+  );
 
   const [section, setSection] = useState<AppSection>('monitoring');
   const [snapshot, setSnapshot] = useState<MonitoringSnapshotResponse | null>(null);
@@ -60,6 +69,13 @@ export default function App() {
         setIsAgentShellMode(true);
       } else {
         setIsAgentShellMode(false);
+        // Restaura sessão ativa via cookie HttpOnly (suporta abrir /painel em nova aba e F5 no telão)
+        try {
+          const me = await api.getCurrentSession();
+          setUser(me.user);
+        } catch {
+          // Sem sessão ativa — mantém tela de login
+        }
       }
     } finally {
       setBooting(false);
@@ -69,6 +85,23 @@ export default function App() {
   useEffect(() => {
     void loadAuthStatus();
   }, [loadAuthStatus]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Perfil "monitoramento" tem acesso exclusivo à rota /painel
+  useEffect(() => {
+    if (!user || isAgentShellMode) return;
+    if (isRoleRestrictedToPainel(user.role) && !isPainelPathname(pathname)) {
+      window.history.replaceState(null, '', '/painel');
+      setPathname('/painel');
+    }
+  }, [user, isAgentShellMode, pathname]);
 
   const fetchSnapshot = useCallback(async () => {
     try {
@@ -108,19 +141,36 @@ export default function App() {
     setApiToken(session.token);
     setUser(session.user);
     setNeedsAdminSetup(false);
+    const targetPath = resolvePostLoginPathname(session.user.role, window.location.pathname);
+    if (window.location.pathname !== targetPath) {
+      window.history.replaceState(null, '', targetPath);
+    }
+    setPathname(targetPath);
     setSection('monitoring');
   }
 
-  function handleLogout() {
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } catch {
+      // ignore network error during logout
+    }
     setApiToken(null);
     setUser(null);
     setSnapshot(null);
     setSelectedAssetId(null);
-    void loadAuthStatus();
+    try {
+      const status = await api.getAuthStatus();
+      setNeedsAdminSetup(status.needsAdminSetup);
+      setSmtpConfigured(status.smtpConfigured);
+    } catch {
+      // ignore
+    }
   }
 
   function handleSelectSection(next: AppSection) {
     if (!user) return;
+    if (isRoleRestrictedToPainel(user.role)) return;
     if ((next === 'users' || next === 'settings') && !canManageUsers(user.role)) return;
     if (next === 'assets' && !canManageAssets(user.role)) return;
     setSection(next);
@@ -154,6 +204,41 @@ export default function App() {
     selectedAssetId !== null
       ? snapshot?.assets.find((a) => a.id === selectedAssetId) ?? null
       : null;
+
+  // Rota /painel (Wallboard NOC sem sidebar padrão) — obrigatória para perfil "monitoramento"
+  if (isRoleRestrictedToPainel(user.role) || isPainelPathname(pathname)) {
+    return (
+      <>
+        <PainelNocView
+          user={user}
+          snapshot={snapshot}
+          groups={groups}
+          loading={snapshotLoading}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onLogout={handleLogout}
+          onRefresh={async () => {
+            const fresh = await api.checkAllAssetsNow();
+            setSnapshot(fresh);
+          }}
+          onReadOnlyRefresh={async () => {
+            await fetchSnapshot();
+            await fetchGroups();
+          }}
+          onToggleEngine={async (running) => {
+            await api.setEngineRunning(running);
+            await fetchSnapshot();
+          }}
+          onSelectAsset={(asset) => setSelectedAssetId(asset.id)}
+        />
+        <AssetDetailDrawer
+          asset={selectedAsset}
+          theme={theme}
+          onClose={() => setSelectedAssetId(null)}
+        />
+      </>
+    );
+  }
 
   let primaryAction: React.ReactNode = null;
   if (section === 'inventory' && canManageAssets(user.role)) {

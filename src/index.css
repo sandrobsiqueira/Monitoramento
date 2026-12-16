@@ -79,6 +79,20 @@ html.dark .border-slate-300 {
   border-color: #334155;
 }
 
+/* Preserve colored left accent bars in Dark Mode (NOC KPI cards & alert strips) */
+html.dark .border-l-sky-600 {
+  border-left-color: #0284c7;
+}
+html.dark .border-l-emerald-500 {
+  border-left-color: #10b981;
+}
+html.dark .border-l-amber-500 {
+  border-left-color: #f59e0b;
+}
+html.dark .border-l-red-500 {
+  border-left-color: #ef4444;
+}
+
 /* Text Hierarchy */
 html.dark .text-slate-900 {
   color: #f8fafc;
@@ -124,8 +138,12 @@ html.dark .hover\:border-slate-300:hover {
 }
 
 /* Accent & Status Tints (Sky, Emerald, Amber, Red) */
-html.dark .bg-sky-50 {
+html.dark .bg-sky-50,
+html.dark .bg-sky-50\/60 {
   background-color: rgba(14, 165, 233, 0.14);
+}
+html.dark .bg-sky-100 {
+  background-color: rgba(14, 165, 233, 0.22);
 }
 html.dark .hover\:bg-sky-50:hover,
 html.dark .hover\:bg-sky-100:hover {
@@ -144,8 +162,13 @@ html.dark .hover\:text-sky-800:hover {
   color: #38bdf8;
 }
 
-html.dark .bg-emerald-50 {
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/80 {
   background-color: rgba(16, 185, 129, 0.14);
+}
+html.dark .bg-emerald-100,
+html.dark .hover\:bg-emerald-100:hover {
+  background-color: rgba(16, 185, 129, 0.22);
 }
 html.dark .border-emerald-200 {
   border-color: rgba(52, 211, 153, 0.32);
@@ -181,7 +204,9 @@ html.dark .text-amber-600 {
 html.dark .bg-red-50 {
   background-color: rgba(239, 68, 68, 0.14);
 }
-html.dark .hover\:bg-red-50:hover {
+html.dark .bg-red-100,
+html.dark .hover\:bg-red-50:hover,
+html.dark .hover\:bg-red-100:hover {
   background-color: rgba(239, 68, 68, 0.24);
 }
 html.dark .border-red-200,

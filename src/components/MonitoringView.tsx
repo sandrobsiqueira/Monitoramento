@@ -90,7 +90,7 @@ function diskPercentToneClass(percent: number | null | undefined): string {
 function diskChipToneClass(percent: number): string {
   if (percent >= 90) return 'bg-red-50 text-red-800 border-red-200';
   if (percent >= 75) return 'bg-amber-50 text-amber-800 border-amber-200';
-  return 'bg-emerald-50/80 text-emerald-800 border-emerald-200';
+  return 'bg-emerald-50 text-emerald-800 border-emerald-200';
 }
 
 function formatLastChecked(iso: string | null): string {

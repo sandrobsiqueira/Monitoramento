@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Cpu, Database, Thermometer, X } from 'lucide-react';
+import { Activity, Clock, Cpu, Database, HardDrive, Network, Thermometer, X } from 'lucide-react';
 import type { IncidentLog, NetworkAsset, TelemetryPoint } from '../types/models';
 import type { ThemeMode } from '../hooks/useTheme';
 import { api } from '../services/api';
@@ -22,6 +22,7 @@ import {
   resolveMonitoringMode,
   statusLabel,
 } from '../utils/validation';
+import { GroupBadge } from './GroupIcon';
 
 interface AssetDetailDrawerProps {
   asset: NetworkAsset | null;
@@ -38,6 +39,17 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
   useEffect(() => {
     setLiveAsset(asset);
   }, [asset]);
+
+  useEffect(() => {
+    if (!asset) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [asset, onClose]);
 
   const isDark = theme === 'dark';
   const gridStroke = isDark ? '#334155' : '#e2e8f0';
@@ -102,6 +114,31 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
     return 'text-emerald-700';
   }
 
+  function formatDrawerUptime(seconds: number | null | undefined): string {
+    if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+      return '—';
+    }
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${mins}m`;
+  }
+
+  function formatDrawerBandwidth(mbps: number | null | undefined): string {
+    if (mbps === null || mbps === undefined || !Number.isFinite(mbps)) return '—';
+    if (mbps >= 10) return `${Math.round(mbps)} Mbps`;
+    if (mbps >= 1) return `${mbps.toFixed(1)} Mbps`;
+    return `${Math.round(mbps * 1000)} Kbps`;
+  }
+
+  function diskChipTone(pct: number): string {
+    if (pct >= 90) return 'bg-red-50 text-red-800 border-red-200';
+    if (pct >= 75) return 'bg-amber-50 text-amber-800 border-amber-200';
+    return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end"
@@ -110,23 +147,29 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
       aria-labelledby="drawer-asset-title"
     >
       <div
-        className="fixed inset-0 bg-slate-900/40"
+        className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative w-full max-w-2xl bg-white h-full overflow-y-auto border-l border-slate-200 z-10 flex flex-col">
+      <div className="relative w-full max-w-2xl bg-white h-full overflow-y-auto border-l border-slate-200 shadow-2xl z-10 flex flex-col">
         <div className="sticky top-0 z-10 bg-white border-b border-slate-200 px-5 sm:px-6 py-4 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-xs text-slate-500">
-              {monitoringModeLabel(assetMode)} · <span className="font-mono">{asset.ip_address}</span> · {asset.location}
-            </p>
-            <h2 id="drawer-asset-title" className="mt-0.5 font-display text-lg font-semibold text-slate-900 truncate">
-              {asset.name}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>{monitoringModeLabel(assetMode)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-slate-700">{currentAsset.ip_address}</span>
+              <span aria-hidden="true">·</span>
+              <span>{currentAsset.location}</span>
+              {currentAsset.grupo && <GroupBadge group={currentAsset.grupo} size="xs" />}
+            </div>
+            <h2 id="drawer-asset-title" className="mt-1 font-display text-lg font-semibold text-slate-900 truncate">
+              {currentAsset.name}
             </h2>
           </div>
           <button
             type="button"
             aria-label="Fechar detalhes de telemetria"
+            title="Fechar (ESC)"
             onClick={onClose}
             className="w-10 h-10 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 shrink-0 cursor-pointer"
           >
@@ -135,31 +178,100 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
         </div>
 
         <div className="p-5 sm:p-6 space-y-6">
-          {/* Asset Configuration Summary */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-5 border-b border-slate-200 text-sm">
+          {/* Asset Configuration & Status Summary */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pb-5 border-b border-slate-200 text-sm">
             <div>
               <p className="text-xs text-slate-500">Estado Atual</p>
-              <p className="mt-1 font-semibold text-slate-900">{statusLabel(asset.status)}</p>
+              <p
+                className={`mt-1 font-semibold ${
+                  currentAsset.status === 'offline'
+                    ? 'text-red-600'
+                    : currentAsset.status === 'alerta'
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                }`}
+              >
+                {statusLabel(currentAsset.status)}
+              </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500">Perda de Pacotes</p>
+              <p className="text-xs text-slate-500">Ping / Perda</p>
               <p className="mt-1 font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                {asset.packet_loss_pct}%
+                {currentAsset.last_ping_ms !== null
+                  ? `${currentAsset.last_ping_ms.toFixed(1)} ms`
+                  : 'Sem resposta'}{' '}
+                <span className="text-slate-500">· {currentAsset.packet_loss_pct}% perda</span>
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Uptime</p>
+              <p className="mt-1 font-mono text-xs font-semibold text-slate-900 tabular-nums inline-flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                <span>{formatDrawerUptime(currentAsset.snmp_uptime_sec)}</span>
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Endereço MAC</p>
+              <p className="mt-1 font-mono text-xs text-slate-700">
+                {currentAsset.mac_address || '—'}
               </p>
             </div>
             <div>
               <p className="text-xs text-slate-500">Última Verificação</p>
               <p className="mt-1 font-mono text-xs text-slate-700 tabular-nums">
-                {asset.last_checked_at
-                  ? new Date(asset.last_checked_at).toLocaleTimeString('pt-BR')
+                {currentAsset.last_checked_at
+                  ? new Date(currentAsset.last_checked_at).toLocaleTimeString('pt-BR')
                   : 'Aguardando'}
               </p>
             </div>
             <div>
               <p className="text-xs text-slate-500">Tipo de Alerta</p>
-              <p className="mt-1 font-medium text-slate-900">{alertModeLabel(currentAsset.alert_mode)}</p>
+              <p className="mt-1 text-xs font-medium text-slate-900">{alertModeLabel(currentAsset.alert_mode)}</p>
             </div>
           </div>
+
+          {/* Métricas de Telemetria em Tempo Real */}
+          {!isPeripheral && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                  <Cpu className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+                  <span>CPU</span>
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                  {currentAsset.cpu_usage !== null ? `${currentAsset.cpu_usage.toFixed(1)}%` : '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                  <HardDrive className="w-3.5 h-3.5 text-indigo-500" aria-hidden="true" />
+                  <span>Memória</span>
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                  {currentAsset.memory_usage !== null ? `${currentAsset.memory_usage.toFixed(1)}%` : '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                  <Thermometer className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                  <span>Temperatura</span>
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                  {currentAsset.temperature_c !== null ? `${currentAsset.temperature_c.toFixed(1)} °C` : '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                  <Network className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                  <span>Rede (Rx / Tx)</span>
+                </p>
+                <p className="mt-1 font-mono text-xs font-semibold text-slate-900 tabular-nums leading-snug">
+                  <span className="block">↓ {formatDrawerBandwidth(currentAsset.network_rx_mbps)}</span>
+                  <span className="block text-slate-500">↑ {formatDrawerBandwidth(currentAsset.network_tx_mbps)}</span>
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Fonte de Hardware (LibreHardwareMonitor / SNMP / psutil) */}
           {currentAsset.telemetry_source_hw && (
@@ -234,7 +346,20 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
               )}
 
               {diskPartitions.length > 0 && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {diskPartitions.map((part) => (
+                      <span
+                        key={`chip-${part.mount}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums ${diskChipTone(part.percent)}`}
+                      >
+                        <span className="font-semibold">{part.mount}</span>
+                        <span>{Math.round(part.percent)}%</span>
+                        <span aria-hidden="true">•</span>
+                        <span>{formatStorageSize(part.free_bytes)} livres</span>
+                      </span>
+                    ))}
+                  </div>
                   <p className="text-xs font-medium text-slate-600">
                     Partições detectadas ({diskPartitions.length})
                   </p>

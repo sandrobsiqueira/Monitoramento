@@ -2,6 +2,24 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.2] - 2026-12-15
+
+### Adicionado
+- **Painel NOC (`/painel`) — Wallboard de Alta Densidade (`src/components/PainelNocView.tsx`, `src/utils/painelNoc.ts`):**
+  - Novo item **Painel** na barra lateral (desktop e mobile) abrindo `/painel` em nova aba (`target="_blank"`, `rel="noopener noreferrer"`) sem o menu lateral padrão.
+  - Cabeçalho fixo com bloco de marca **NetPulse Local**, título **Monitoramento em Tempo Real** e badge pulsante **"Ao vivo"**.
+  - Coluna esquerda fixa com **4 KPIs clicáveis** (`border-l-4`) para filtrar a grade (**Ativos Monitorados**, **Operando Normalmente**, **Em Atenção** com destaque âmbar quando `> 0`, **Offline / Perda de Ping** com destaque vermelho e badge pulsante quando `> 0`), switch de **Tema Claro/Escuro** e **Encerrar Sessão**.
+  - Grade multi-colunas responsiva de faixas ultracompactas (`1` linha por ativo com paleta de criticidade NOC, priorização **Falhas no topo**, modo **Tela Cheia / Fullscreen**, seletor de **Colunas `Auto` / `1`–`6`** no rodapé salvo em `localStorage`, seletor de itens por página incluindo **`Todos`** e paginação numerada).
+  - Suíte de testes unitários `src/utils/painelNoc.test.ts`.
+- **RBAC Completo para Perfil `Monitoramento` e Cookie `HttpOnly` de Sessão (`server.ts`, `src/App.tsx`, `src/services/api.ts`):**
+  - Redirecionamento automático do perfil `monitoramento` para `/painel` e bloqueio de todas as demais rotas no frontend.
+  - Retorno `403 Forbidden` no backend em todos os endpoints administrativos/escrita para o perfil `monitoramento`, mantendo apenas leitura de ativos, grupos, telemetria e histórico de falhas.
+  - Cookie `HttpOnly` (`netpulse_session`, `SameSite=Lax`) e `POST /api/auth/logout` garantindo autenticação transparente em novas abas (`/painel`) e recarregamentos de tela.
+
+### Melhorado / Corrigido
+- **Drawer Deslizante de Telemetria (`src/components/AssetDetailDrawer.tsx`):** adicionado fechamento pela tecla **`ESC`**, exibição completa de Grupo, MAC Address, Uptime, Ping/Perda, métricas ao vivo (CPU, Memória, Temperatura, Rede Rx/Tx) e chips resumidos por partição de disco junto às barras `Disk (U/T)`.
+- **Contraste no Tema Escuro (`src/components/MonitoringView.tsx`, `src/index.css`):** corrigido o fundo ilegível dos badges verdes de partições de disco (`bg-emerald-50/80` → `bg-emerald-50`) e adicionados overrides dark-mode para tons `-100`, opacidades e bordas `border-l-*`.
+
 ## [1.1.9.1] - 2026-12-15
 
 ### Adicionado

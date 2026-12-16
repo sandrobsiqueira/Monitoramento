@@ -3,7 +3,9 @@ import {
   Activity,
   Cpu,
   Database,
+  ExternalLink,
   Layers,
+  LayoutGrid,
   LogOut,
   Menu,
   Moon,
@@ -178,6 +180,20 @@ export function AppShell({
               </button>
             );
           })}
+
+          <a
+            href="/painel"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Abrir Painel NOC em nova aba (sem menu lateral)"
+            className="w-full min-h-[42px] flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <span className="flex items-center gap-3">
+              <LayoutGrid className="w-4 h-4 shrink-0 text-slate-400" aria-hidden="true" />
+              <span>Painel</span>
+            </span>
+            <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+          </a>
         </nav>
 
         {/* Left Sidebar Theme Toggle */}
@@ -281,6 +297,20 @@ export function AppShell({
                   </button>
                 );
               })}
+
+              <a
+                href="/painel"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-3">
+                  <LayoutGrid className="w-4 h-4 shrink-0 text-slate-400" aria-hidden="true" />
+                  <span>Painel</span>
+                </span>
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              </a>
             </nav>
 
             <div className="px-3 pb-3">

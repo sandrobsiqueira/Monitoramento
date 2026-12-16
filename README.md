@@ -1,16 +1,33 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.1`  
+**Versão Atual:** `v1.1.9.2`  
 **Autor:** Sandro B. Siqueira
 
-O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, descoberta ARP ultrarrápida com streaming ao vivo, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade, descoberta ARP ultrarrápida com streaming ao vivo, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.1.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, descoberta ARP nativa `SendARP` com SSE, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.1.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.2.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.2.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9.1`
+## Novidades da Versão `1.1.9.2`
+
+### 1. Novo Painel NOC (`/painel`) — Wallboard de Alta Densidade
+- **Item "Painel" na Sidebar:** adicionado no menu lateral (desktop e mobile), abrindo `/painel` em nova aba (`target="_blank"`, `rel="noopener noreferrer"`), totalmente sem o menu lateral padrão.
+- **Sessão Segura via Cookie `HttpOnly` (`netpulse_session`):** permite abrir `/painel` em nova aba e recarregar o telão (`F5`) mantendo a sessão autenticada sem expor tokens em `localStorage`, com encerramento imediato via `POST /api/auth/logout`.
+- **RBAC Estrito para Perfil `Monitoramento`:** redirecionamento automático para `/painel` no login, bloqueio de qualquer outra rota no frontend e retorno `403 Forbidden` no backend em endpoints administrativos e de escrita, liberando exclusivamente leitura de ativos, grupos, telemetria e histórico de falhas.
+- **Layout NOC Completo (Tema Claro e Escuro):**
+  - Cabeçalho fixo com marca **NetPulse Local** alinhada à coluna de KPIs e indicador pulsante **"Ao vivo"**.
+  - Coluna esquerda fixa com **4 KPIs clicáveis** (`Ativos Monitorados`, `Operando Normalmente`, `Em Atenção` com destaque âmbar quando `> 0`, `Offline / Perda de Ping` com destaque vermelho + badge pulsante quando `> 0`), switch de tema e **Encerrar Sessão**.
+  - Grade multi-colunas de faixas ultracompactas (`1` linha por ativo com paleta NOC, `OFFLINE` em destaque, priorização de falhas no topo, **Tela Cheia / Fullscreen**, seletor de **Colunas `Auto` / `1`–`6`** no rodapé e paginação com opção **`Todos`**).
+- **Drawer Deslizante de Telemetria Aprimorado:** fechamento via tecla **`ESC`**, sem redimensionar a grade ao fundo, exibindo Status, IP, MAC, Grupo, Setor, Uptime, Ping/Perda, CPU, Memória, Temperatura, Rede (Rx/Tx), **Disco `Disk (U/T)`** com chips por partição e gráficos ao vivo.
+
+### 2. Correção de Contraste no Tema Escuro
+- Corrigida a legibilidade dos badges verdes de partições de disco (`bg-emerald-50`) e reforçados os overrides de tema escuro (`bg-emerald-50/80`, `bg-emerald-100`, `bg-sky-50/60`, `bg-sky-100`, `bg-red-100` e `border-l-*`) em `src/index.css`.
+
+---
+
+## Resumo da Versão `1.1.9.1`
 
 ### Melhorias no Painel de Monitoramento em Tempo Real
 - **Lista Unificada em `Ativos - Monitoramento ICMP`:** todos os ativos monitorados — incluindo ativos com **Telemetria (SNMP / Cliente) + Ping** e **Somente Ping** — agora também aparecem na tabela compacta **`Ativos - Monitoramento ICMP`**, exibindo status e latência de ping de forma padronizada.
@@ -127,21 +144,21 @@ Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem l
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.1`)
+## Como Gerar os Instaladores Windows (`1.1.9.2`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.1.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.2.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.1.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.2.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.1.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.1.exe`
+- `release/NetPulse-Local-Setup-1.1.9.2.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.2.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 
