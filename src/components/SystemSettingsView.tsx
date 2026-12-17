@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  DatabaseBackup,
   Eye,
   EyeOff,
   Loader2,
@@ -10,6 +11,7 @@ import {
   Save,
   Send,
   Server,
+  Settings,
   ShieldCheck,
 } from 'lucide-react';
 import type {
@@ -19,13 +21,15 @@ import type {
 } from '../types/models';
 import { api } from '../services/api';
 import { isValidEmail } from '../utils/validation';
+import { SystemBackupPanel } from './SystemBackupPanel';
 
 interface SystemSettingsViewProps {
   user: UserRecord;
   onSmtpUpdated?: () => Promise<void>;
+  onSystemRestored?: () => Promise<void>;
 }
 
-type SettingsTab = 'smtp';
+type SettingsTab = 'smtp' | 'backup';
 
 interface SmtpPreset {
   id: string;
@@ -71,7 +75,12 @@ const SMTP_PRESETS: SmtpPreset[] = [
   },
 ];
 
-export function SystemSettingsView({ user, onSmtpUpdated }: SystemSettingsViewProps) {
+export function SystemSettingsView({
+  user,
+  onSmtpUpdated,
+  onSystemRestored,
+}: SystemSettingsViewProps) {
+  const isAdmin = user.role === 'admin';
   const [activeTab, setActiveTab] = useState<SettingsTab>('smtp');
   const [loading, setLoading] = useState(true);
 
@@ -292,15 +301,33 @@ export function SystemSettingsView({ user, onSmtpUpdated }: SystemSettingsViewPr
             type="button"
             onClick={() => setActiveTab('smtp')}
             aria-current={activeTab === 'smtp' ? 'page' : undefined}
-            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+            title="Configurações do Sistema / Servidor SMTP"
+            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
               activeTab === 'smtp'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Mail className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-            <span>Servidor SMTP</span>
+            <Settings className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+            <span>Configurações / SMTP</span>
           </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('backup')}
+              aria-current={activeTab === 'backup' ? 'page' : undefined}
+              title="Backup e Restauração"
+              className={`min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                activeTab === 'backup'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <DatabaseBackup className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+              <span>Backup e Restauração</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
@@ -700,6 +727,17 @@ export function SystemSettingsView({ user, onSmtpUpdated }: SystemSettingsViewPr
             </form>
           </section>
         </div>
+      )}
+
+      {activeTab === 'backup' && isAdmin && (
+        <SystemBackupPanel
+          onRestored={async () => {
+            await loadSmtpConfig();
+            if (onSystemRestored) {
+              await onSystemRestored();
+            }
+          }}
+        />
       )}
     </div>
   );

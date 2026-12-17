@@ -542,6 +542,164 @@ export interface BatchRegisterAssetsResponse {
   };
 }
 
+// ---------- BACKUP E RESTAURAÇÃO DO SISTEMA ----------
+
+export interface BackupSectionsSelection {
+  usuarios: boolean;
+  grupos: boolean;
+  ativos: boolean;
+  favoritos: boolean;
+  smtp: boolean;
+  logs_falhas: boolean;
+}
+
+export type BackupRestoreMode = 'mesclar' | 'substituir';
+
+export interface BackupUserEntry {
+  username: string;
+  nome: string;
+  email: string;
+  departamento: string;
+  perfil: UserRole;
+  ativo: boolean;
+  password_hash: string;
+  created_at?: string;
+}
+
+export interface BackupGroupEntry {
+  nome: string;
+  descricao: string;
+  cor: string;
+  icone: string;
+}
+
+export interface BackupAssetEntry {
+  nome: string;
+  ip_address: string;
+  mac_address: string | null;
+  fabricante: string;
+  modelo: string;
+  localizacao: string;
+  firmware: string | null;
+  grupo_nome: string | null;
+  asset_type: AssetType;
+  tipo_monitoramento: MonitoringMode;
+  snmp_config: {
+    enabled: boolean;
+    version: SnmpVersion;
+    port: number;
+    community: string;
+  };
+  alert_mode: AlertMode;
+  alert_email: string;
+  check_interval_sec: number;
+  cpu_threshold: number;
+  temp_threshold: number;
+  ping_threshold_ms: number;
+  monitoramento_ativo: boolean;
+  em_inventario: boolean;
+}
+
+export interface BackupFavoriteEntry {
+  nome: string;
+  tipo: ScanFavoriteType;
+  cidr: string | null;
+  ip_inicial: string | null;
+  ip_final: string | null;
+  descricao: string;
+}
+
+export interface BackupSmtpEntry {
+  ativo: boolean;
+  host: string;
+  porta: number;
+  seguranca: SmtpSecurityMode;
+  usuario: string;
+  senha_criptografada: string;
+  remetente_nome: string;
+  remetente_email: string;
+  reject_unauthorized: boolean;
+}
+
+export interface BackupFailureLogEntry {
+  ativo_nome: string;
+  ativo_ip: string;
+  tipo_monitoramento: MonitoringMode;
+  tipo_evento: FailureEventType;
+  mensagem_erro: string;
+  inicio_falha: string;
+  fim_falha: string | null;
+  duracao_segundos: number | null;
+}
+
+export interface BackupDataPayload {
+  usuarios?: BackupUserEntry[];
+  grupos?: BackupGroupEntry[];
+  ativos?: BackupAssetEntry[];
+  faixas_favoritas?: BackupFavoriteEntry[];
+  configuracoes_smtp?: BackupSmtpEntry | null;
+  logs_falhas?: BackupFailureLogEntry[];
+}
+
+export interface BackupFileMetadata {
+  app_name: string;
+  app_version: string;
+  schema_version: string;
+  format_version: number;
+  generated_at: string;
+  generated_by: string;
+  checksum_sha256: string;
+  included_sections: BackupSectionsSelection;
+}
+
+export interface NetPulseBackupFile {
+  metadata: BackupFileMetadata;
+  dados: BackupDataPayload;
+}
+
+export interface BackupValidationResponse {
+  valido: boolean;
+  erro?: string;
+  metadata?: BackupFileMetadata;
+  checksum_valido: boolean;
+  compativel: boolean;
+  resumo?: {
+    usuarios: number;
+    grupos: number;
+    ativos: number;
+    faixas_favoritas: number;
+    possui_smtp: boolean;
+    logs_falhas: number;
+    admins_ativos: number;
+  };
+}
+
+export interface BackupRestoreSectionStats {
+  inseridos: number;
+  atualizados: number;
+  ignorados: number;
+}
+
+export interface BackupRestoreResponse {
+  ok: boolean;
+  modo: BackupRestoreMode;
+  pre_restore_backup: string;
+  totais: {
+    inseridos: number;
+    atualizados: number;
+    ignorados: number;
+  };
+  detalhes: {
+    usuarios: BackupRestoreSectionStats;
+    grupos: BackupRestoreSectionStats;
+    ativos: BackupRestoreSectionStats;
+    faixas_favoritas: BackupRestoreSectionStats;
+    smtp: BackupRestoreSectionStats;
+    logs_falhas: BackupRestoreSectionStats;
+  };
+  mensagem: string;
+}
+
 // ---------- HARDWARE DA MÁQUINA (TELEMETRIA PROFUNDA) ----------
 
 export type HardwareSensorCategory =

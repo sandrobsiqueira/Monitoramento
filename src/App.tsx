@@ -363,7 +363,13 @@ export default function App() {
       {section === 'logs' && <LogsView userRole={user.role} />}
 
       {section === 'settings' && canManageUsers(user.role) && (
-        <SystemSettingsView user={user} onSmtpUpdated={loadAuthStatus} />
+        <SystemSettingsView
+          user={user}
+          onSmtpUpdated={loadAuthStatus}
+          onSystemRestored={async () => {
+            await Promise.all([fetchSnapshot(), fetchGroups(), loadAuthStatus()]);
+          }}
+        />
       )}
 
       <AssetDetailDrawer

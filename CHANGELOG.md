@@ -2,6 +2,16 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.5] - 2026-12-16
+
+### Adicionado
+- **Módulo Completo de Backup e Restauração de Dados (`src/server/backupService.ts`, `src/components/SystemBackupPanel.tsx`):**
+  - Nova aba/ícone **Backup e Restauração** (`DatabaseBackup`) em **Configurações do Sistema** (ao lado de **Configurações / SMTP**), visível e acessível exclusivamente ao perfil **`Administrador`** (`403 Forbidden` para `Operação` e `Monitoramento`).
+  - Endpoints REST dedicados: `GET`/`POST /api/sistema/backup/exportar`, `POST /api/sistema/backup/validar` e `POST /api/sistema/backup/restaurar` (com limite de payload `25 MB` para backups grandes).
+  - Exportação portátil em `.json` (`netpulse_backup_YYYYMMDD_HHMMSS.json`) com `metadata` (`schema_version: 2005`) e **checksum SHA-256 canônico**, preservando hashes `scrypt` de usuários e credencial SMTP criptografada sem expor senhas em texto puro, além de seções selecionáveis (`Usuários e Perfis`, `Ativos e Inventário`, `Grupos de Ativos`, `Faixas Favoritas`, `SMTP/Alertas` e opcional `Histórico de Falhas`).
+  - Restauração em **transação SQLite atômica** com rollback automático, geração prévia de snapshot de segurança em `.data/backups/pre_restore_YYYYMMDD_HHMMSS.json`, suporte aos modos **`mesclar`** (chaves naturais + remapeamento de `grupo_id`) e **`substituir`** (com confirmação explícita e proteção contra remoção do último `Administrador` ativo).
+  - Registro automático em `auditoria_logs` (`entidade: "BackupSistema"`) com filtro dedicado em `AuditLogsPanel.tsx` e suíte de testes `src/server/backupService.test.ts` (**79/79 testes aprovados**).
+
 ## [1.1.9.4] - 2026-12-16
 
 ### Adicionado

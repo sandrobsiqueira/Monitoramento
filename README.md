@@ -1,16 +1,30 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.4`  
+**Versão Atual:** `v1.1.9.5`  
 **Autor:** Sandro B. Siqueira
 
-O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), **Backup e Restauração portáteis com integridade SHA-256**, auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.4.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.4.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.5.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.5.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9.4`
+## Novidades da Versão `1.1.9.5`
+
+### Backup e Restauração de Dados Portáteis (Exclusivo `Administrador`)
+- **Nova Aba "Backup e Restauração" em Configurações do Sistema:** posicionada diretamente ao lado de **Configurações / SMTP** (`DatabaseBackup`), oculta para perfis que não sejam `Administrador` e protegida no backend com `403 Forbidden`.
+- **Exportação Portátil com Integridade SHA-256 (`GET` / `POST /api/sistema/backup/exportar`):**
+  - Gera arquivo `netpulse_backup_YYYYMMDD_HHMMSS.json` com `metadata` (versão do app, migração `2005`, data ISO, autor e **checksum SHA-256 canônico**) e seções selecionáveis: **Usuários e Perfis** (preservando o hash `scrypt` original sem expor senhas em texto puro), **Ativos e Inventário** (vínculo portátil por nome de grupo), **Grupos de Ativos**, **Faixas Favoritas**, **Configurações SMTP** (credencial criptografada) e opcionalmente **Histórico de Falhas** (desmarcado por padrão).
+- **Validação & Pré-Visualização (`POST /api/sistema/backup/validar`):** valida estrutura JSON, compatibilidade de versão e checksum **SHA-256** antes da restauração, exibindo totais encontrados no card de pré-visualização.
+- **Restauração Transacional Atômica (`POST /api/sistema/backup/restaurar`):**
+  - Cria automaticamente um snapshot de segurança em `.data/backups/pre_restore_YYYYMMDD_HHMMSS.json` antes de qualquer alteração.
+  - Executa tudo em **transação SQLite atômica** (com rollback completo em caso de erro), suportando os modos **`Mesclar com dados atuais`** (chaves naturais + remapeamento de `grupo_id`) e **`Substituir tudo`** (com confirmação explícita e trava garantindo pelo menos 1 `Administrador` ativo).
+- **Auditoria & Testes:** operações registradas na entidade **`BackupSistema`** em `auditoria_logs` (com filtro dedicado na aba **Auditoria**) + suíte unitária `src/server/backupService.test.ts` (**79/79 testes aprovados**).
+
+---
+
+## Resumo da Versão `1.1.9.4`
 
 ### Barra de Indicadores Reposicionável no Painel NOC (`/painel`)
 - **Ícone Seletor de Posição (4 Posições):** novo botão compacto ao lado do ícone de **Tela Cheia (Fullscreen)** no Painel NOC (`PanelLeft`, `PanelTop`, `PanelRight`, `PanelBottom`), permitindo posicionar a barra de indicadores em qualquer borda da tela conforme a orientação do monitor (landscape, ultrawide ou vertical):
@@ -171,7 +185,7 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 | **Ativos, Grupos & SNMP** | `GET/POST/PUT/DELETE /api/assets`, `GET/POST/PUT/DELETE /api/groups`, `POST /api/snmp/test` |
 | **Descoberta ARP & Inventário** | `POST /api/discovery/scan/stream` (SSE), `POST /api/discovery/scan`, `POST /api/arp-scan/parar`, `GET/POST/PUT/DELETE /api/arp-scan/favoritos`, `POST /api/ativos/cadastro-lote`, `GET/POST/PUT/DELETE /api/inventory` |
 | **Hardware & Agente Cliente** | `GET /api/hardware/maquina`, `POST /api/telemetry/ingest`, `GET/PUT /api/agent/config`, `POST /api/agent/test-connection` |
-| **SMTP & Auditoria** | `GET/PUT /api/configuracoes/smtp`, `POST /api/configuracoes/smtp/testar`, `GET /api/audit` |
+| **SMTP, Backup & Auditoria** | `GET/PUT /api/configuracoes/smtp`, `POST /api/configuracoes/smtp/testar`, `GET/POST /api/sistema/backup/exportar`, `POST /api/sistema/backup/validar`, `POST /api/sistema/backup/restaurar`, `GET /api/audit` |
 
 ---
 
@@ -199,26 +213,26 @@ Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem l
 ```powershell
 npm.cmd run lint
 npm.cmd run build
-npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/utils/batchRegistration.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
+npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/utils/batchRegistration.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/backupService.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
 ```
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.4`)
+## Como Gerar os Instaladores Windows (`1.1.9.5`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.4.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.5.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.4.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.5.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.4.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.4.exe`
+- `release/NetPulse-Local-Setup-1.1.9.5.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.5.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

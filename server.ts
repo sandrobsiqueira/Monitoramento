@@ -89,6 +89,11 @@ import {
   updateInventoryAsset,
 } from './src/server/inventoryService';
 import {
+  exportSystemBackup,
+  restoreSystemBackup,
+  validateSystemBackup,
+} from './src/server/backupService';
+import {
   clearAssetRuntime,
   dismissScreenAlert,
   dispatchEmailNotification,
@@ -127,6 +132,7 @@ if (!isAgentMode()) {
 
 const app = express();
 app.disable('x-powered-by');
+app.use('/api/sistema/backup', express.json({ limit: '25mb' }));
 app.use(express.json({ limit: '2mb' }));
 
 function getAdminCount(): number {
@@ -2259,6 +2265,67 @@ app.delete(
       return;
     }
     res.json({ deleted: true });
+  },
+);
+
+// ---------- BACKUP E RESTAURAÇÃO DO SISTEMA (EXCLUSIVO ADMINISTRADOR) ----------
+
+function parseBoolFlag(val: unknown, fallback: boolean): boolean {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toLowerCase();
+  if (s === 'true' || s === '1' || s === 'sim') return true;
+  if (s === 'false' || s === '0' || s === 'nao' || s === 'não') return false;
+  return fallback;
+}
+
+const handleExportSystemBackup = (req: AuthenticatedRequest, res: Response) => {
+  const src = req.method === 'POST' ? (req.body ?? {}) : (req.query ?? {});
+  const sections = {
+    usuarios: parseBoolFlag(src.usuarios, true),
+    grupos: parseBoolFlag(src.grupos, true),
+    ativos: parseBoolFlag(src.ativos, true),
+    favoritos: parseBoolFlag(src.favoritos, true),
+    smtp: parseBoolFlag(src.smtp, true),
+    logs_falhas: parseBoolFlag(src.logs_falhas, false),
+  };
+
+  const { filename, backup } = exportSystemBackup(sections, extractAuditContext(req));
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('X-Backup-Filename', filename);
+  res.send(JSON.stringify(backup, null, 2));
+};
+
+app.get('/api/sistema/backup/exportar', requireAuth, requireRoles('admin'), handleExportSystemBackup);
+app.post('/api/sistema/backup/exportar', requireAuth, requireRoles('admin'), handleExportSystemBackup);
+
+app.post(
+  '/api/sistema/backup/validar',
+  requireAuth,
+  requireRoles('admin'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const candidate = req.body && typeof req.body === 'object' && 'backup' in req.body
+      ? (req.body as { backup: unknown }).backup
+      : req.body;
+    const validation = validateSystemBackup(candidate);
+    res.status(validation.valido ? 200 : 400).json(validation);
+  },
+);
+
+app.post(
+  '/api/sistema/backup/restaurar',
+  requireAuth,
+  requireRoles('admin'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body ?? {}) as { backup?: unknown; modo?: string };
+    const modo = body.modo === 'substituir' ? 'substituir' : 'mesclar';
+    const outcome = restoreSystemBackup(body.backup, modo, extractAuditContext(req));
+    if (outcome.error || !outcome.result) {
+      res.status(outcome.status ?? 400).json({ error: outcome.error ?? 'Falha ao restaurar backup.' });
+      return;
+    }
+    res.json(outcome.result);
   },
 );
 

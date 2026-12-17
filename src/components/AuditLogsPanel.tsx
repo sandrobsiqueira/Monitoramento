@@ -165,6 +165,7 @@ export function AuditLogsPanel() {
           <option value="Ativo">Ativo</option>
           <option value="FaixaFavorita">FaixaFavorita</option>
           <option value="ConfiguracaoSMTP">ConfiguracaoSMTP</option>
+          <option value="BackupSistema">BackupSistema</option>
         </select>
 
         <select

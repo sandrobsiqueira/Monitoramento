@@ -11,9 +11,14 @@ import type {
   AuditLogListResponse,
   AuthSessionResponse,
   AuthStatusResponse,
+  BackupRestoreMode,
+  BackupRestoreResponse,
+  BackupSectionsSelection,
+  BackupValidationResponse,
   BatchRegisterAssetsPayload,
   BatchRegisterAssetsResponse,
   DiscoveredDevice,
+  NetPulseBackupFile,
   EmailOutboxItem,
   IncidentLog,
   InventoryAsset,
@@ -706,10 +711,70 @@ export const api = {
     if (authToken) {
       headers.set('Authorization', `Bearer ${authToken}`);
     }
-    const res = await fetch('/api/export/python-agent', { headers });
+    const res = await fetch('/api/export/python-agent', { credentials: 'same-origin', headers });
     if (!res.ok) {
       throw new Error('Não foi possível exportar o agente Python local.');
     }
     return res.text();
+  },
+
+  async exportSystemBackup(
+    sections: BackupSectionsSelection,
+  ): Promise<{ filename: string; content: string }> {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const res = await fetch('/api/sistema/backup/exportar', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(sections),
+    });
+    if (!res.ok) {
+      let msg = `Erro HTTP ${res.status}`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data.error) msg = data.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const contentDisposition = res.headers.get('Content-Disposition') ?? '';
+    const match = contentDisposition.match(/filename="?([^"]+)"?/i);
+    const filename =
+      res.headers.get('X-Backup-Filename') ||
+      (match ? match[1] : `netpulse_backup_${Date.now()}.json`);
+    const content = await res.text();
+    return { filename, content };
+  },
+
+  async validateSystemBackup(backup: unknown): Promise<BackupValidationResponse> {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const res = await fetch('/api/sistema/backup/validar', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ backup }),
+    });
+    const raw = (await res.json()) as Partial<BackupValidationResponse> & { error?: string };
+    if (!res.ok && typeof raw.valido !== 'boolean') {
+      throw new Error(raw.error || `Erro HTTP ${res.status}`);
+    }
+    return raw as BackupValidationResponse;
+  },
+
+  restoreSystemBackup(
+    backup: NetPulseBackupFile,
+    modo: BackupRestoreMode,
+  ): Promise<BackupRestoreResponse> {
+    return request<BackupRestoreResponse>('/api/sistema/backup/restaurar', {
+      method: 'POST',
+      body: JSON.stringify({ backup, modo }),
+    });
   },
 };
