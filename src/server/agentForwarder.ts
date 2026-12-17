@@ -6,6 +6,7 @@ import path from 'path';
 import type {
   AgentConfigResponse,
   AgentConnectionStatus,
+  AgentNetworkInterfaceOption,
   AgentServerConfigPublic,
   AgentServerConfigUpdatePayload,
   AgentTestConnectionResponse,
@@ -21,6 +22,8 @@ interface StoredAgentConfig {
   api_key: string;
   interval_sec: number;
   asset_id: number | null;
+  network_interface: string | null;
+  source_ip: string | null;
   updated_at: string | null;
 }
 
@@ -32,6 +35,8 @@ const DEFAULT_CONFIG: StoredAgentConfig = {
   api_key: (process.env.TELEMETRY_API_KEY || '').trim(),
   interval_sec: Math.max(2, Math.min(300, Number(process.env.NETPULSE_AGENT_INTERVAL || 5) || 5)),
   asset_id: process.env.NETPULSE_ASSET_ID ? Number(process.env.NETPULSE_ASSET_ID) || null : null,
+  network_interface: process.env.NETPULSE_AGENT_INTERFACE?.trim() || null,
+  source_ip: process.env.NETPULSE_AGENT_SOURCE_IP?.trim() || null,
   updated_at: null,
 };
 
@@ -93,6 +98,14 @@ function loadConfig(): StoredAgentConfig {
           Number.isInteger(parsed.asset_id) && (parsed.asset_id ?? 0) > 0
             ? Number(parsed.asset_id)
             : null,
+        network_interface:
+          typeof parsed.network_interface === 'string' && parsed.network_interface.trim()
+            ? parsed.network_interface.trim()
+            : DEFAULT_CONFIG.network_interface,
+        source_ip:
+          typeof parsed.source_ip === 'string' && parsed.source_ip.trim()
+            ? parsed.source_ip.trim()
+            : DEFAULT_CONFIG.source_ip,
         updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : null,
       };
       return currentConfig;
@@ -110,35 +123,120 @@ function persistConfig(cfg: StoredAgentConfig): void {
   currentConfig = cfg;
 }
 
-export function detectPrimaryLanIdentity(): { ip: string | null; mac: string | null } {
-  const nics = os.networkInterfaces();
-  let fallbackIp: string | null = null;
-  let fallbackMac: string | null = null;
+const VIRTUAL_NIC_TOKENS = [
+  'virtual',
+  'vethernet',
+  'vmware',
+  'vbox',
+  'hyper-v',
+  'docker',
+  'wsl',
+  'loopback',
+  'tailscale',
+  'zerotier',
+  'wireguard',
+  'hamachi',
+  'radmin',
+  'tap-',
+  'tun',
+];
+
+export function isVirtualInterfaceName(name: string): boolean {
+  const low = name.toLowerCase();
+  return VIRTUAL_NIC_TOKENS.some((token) => low.includes(token));
+}
+
+export function listLocalNetworkInterfaces(
+  nicsInput?: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+): AgentNetworkInterfaceOption[] {
+  const nics = nicsInput ?? os.networkInterfaces();
+  const list: AgentNetworkInterfaceOption[] = [];
+  const seenIds = new Set<string>();
 
   for (const [name, addrs] of Object.entries(nics)) {
     if (!addrs) continue;
-    const lowName = name.toLowerCase();
-    const isVirtual =
-      lowName.includes('virtual') ||
-      lowName.includes('vethernet') ||
-      lowName.includes('vmware') ||
-      lowName.includes('vbox') ||
-      lowName.includes('loopback');
+    const isVirtual = isVirtualInterfaceName(name);
 
     for (const a of addrs) {
       if (a.family !== 'IPv4' || a.internal) continue;
       if (a.address.startsWith('169.254.')) continue;
       const mac = a.mac && a.mac !== '00:00:00:00:00:00' ? a.mac.toUpperCase() : null;
-      if (!isVirtual) {
-        return { ip: a.address, mac };
-      }
-      if (!fallbackIp) {
-        fallbackIp = a.address;
-        fallbackMac = mac;
-      }
+      const id = `${name}|${a.address}`;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const suffixParts: string[] = [];
+      if (mac) suffixParts.push(mac);
+      if (isVirtual) suffixParts.push('Virtual');
+      const suffix = suffixParts.length > 0 ? ` (${suffixParts.join(' · ')})` : '';
+
+      list.push({
+        id,
+        name,
+        ip: a.address,
+        netmask: a.netmask || '255.255.255.0',
+        mac,
+        is_virtual: isVirtual,
+        label: `${name} — ${a.address}${suffix}`,
+      });
     }
   }
-  return { ip: fallbackIp || '127.0.0.1', mac: fallbackMac };
+
+  // Placas físicas primeiro, depois virtuais; ordenadas por nome e IP
+  list.sort((a, b) => {
+    if (a.is_virtual !== b.is_virtual) return a.is_virtual ? 1 : -1;
+    const nameDiff = a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
+    if (nameDiff !== 0) return nameDiff;
+    return a.ip.localeCompare(b.ip);
+  });
+
+  return list;
+}
+
+export function resolveSelectedLanIdentity(
+  selection?: { network_interface?: string | null; source_ip?: string | null },
+  interfacesInput?: AgentNetworkInterfaceOption[],
+): { interface_name: string | null; ip: string | null; mac: string | null } {
+  const interfaces = interfacesInput ?? listLocalNetworkInterfaces();
+  const wantedIface = selection?.network_interface?.trim() || null;
+  const wantedIp = selection?.source_ip?.trim() || null;
+
+  if (wantedIface && wantedIp) {
+    const exact = interfaces.find(
+      (n) => n.name.toLowerCase() === wantedIface.toLowerCase() && n.ip === wantedIp,
+    );
+    if (exact) {
+      return { interface_name: exact.name, ip: exact.ip, mac: exact.mac };
+    }
+  }
+
+  if (wantedIp) {
+    const byIp = interfaces.find((n) => n.ip === wantedIp);
+    if (byIp) {
+      return { interface_name: byIp.name, ip: byIp.ip, mac: byIp.mac };
+    }
+  }
+
+  if (wantedIface) {
+    // Se o IP da placa mudou via DHCP, acompanha o novo IP da placa escolhida
+    const byName = interfaces.find((n) => n.name.toLowerCase() === wantedIface.toLowerCase());
+    if (byName) {
+      return { interface_name: byName.name, ip: byName.ip, mac: byName.mac };
+    }
+  }
+
+  // Fallback automático: primeira placa física ou primeira disponível
+  const primary = interfaces.find((n) => !n.is_virtual) ?? interfaces[0];
+  if (primary) {
+    return { interface_name: primary.name, ip: primary.ip, mac: primary.mac };
+  }
+
+  return { interface_name: null, ip: wantedIp || '127.0.0.1', mac: null };
+}
+
+export function detectPrimaryLanIdentity(): { ip: string | null; mac: string | null } {
+  const resolved = resolveSelectedLanIdentity();
+  return { ip: resolved.ip, mac: resolved.mac };
 }
 
 function buildServerBaseUrl(cfg: Pick<StoredAgentConfig, 'protocol' | 'server_host' | 'server_port'>): string {
@@ -154,6 +252,8 @@ function toPublicConfig(cfg: StoredAgentConfig): AgentServerConfigPublic {
     has_api_key: cfg.api_key.length > 0,
     interval_sec: cfg.interval_sec,
     asset_id: cfg.asset_id,
+    network_interface: cfg.network_interface,
+    source_ip: cfg.source_ip,
     updated_at: cfg.updated_at,
   };
 }
@@ -242,7 +342,7 @@ async function buildTelemetryPayload(cfg: StoredAgentConfig): Promise<Record<str
     // Dispara watchdog silencioso sem bloquear o envio atual
     void ensureLhmRunningSilent(false).catch(() => {});
   }
-  const netId = detectPrimaryLanIdentity();
+  const netId = resolveSelectedLanIdentity(cfg);
 
   const payload: Record<string, unknown> = {
     hostname: snap.host.hostname || os.hostname(),
@@ -396,7 +496,8 @@ export function stopAgentTelemetryForwarder(): void {
 
 export function getAgentConfigAndStatus(): AgentConfigResponse {
   const cfg = loadConfig();
-  const netId = detectPrimaryLanIdentity();
+  const networkInterfaces = listLocalNetworkInterfaces();
+  const netId = resolveSelectedLanIdentity(cfg, networkInterfaces);
 
   const state: AgentConnectionStatus['state'] = !cfg.enabled
     ? 'paused'
@@ -420,9 +521,11 @@ export function getAgentConfigAndStatus(): AgentConfigResponse {
       matched_asset_name: runtimeStatus.matchedAssetName,
       matched_asset_id: runtimeStatus.matchedAssetId,
       local_hostname: os.hostname(),
+      local_interface: netId.interface_name,
       local_ip: netId.ip,
       local_mac: netId.mac,
     },
+    network_interfaces: networkInterfaces,
   };
 }
 
@@ -458,6 +561,15 @@ export function saveAgentConfig(
       ? Number(payload.asset_id)
       : null;
 
+  const networkInterface =
+    typeof payload.network_interface === 'string' && payload.network_interface.trim().length > 0
+      ? payload.network_interface.trim()
+      : null;
+  const sourceIp =
+    typeof payload.source_ip === 'string' && payload.source_ip.trim().length > 0
+      ? payload.source_ip.trim()
+      : null;
+
   const updated: StoredAgentConfig = {
     enabled: Boolean(payload.enabled),
     protocol,
@@ -466,6 +578,8 @@ export function saveAgentConfig(
     api_key: nextApiKey,
     interval_sec: interval,
     asset_id: assetId,
+    network_interface: networkInterface,
+    source_ip: sourceIp,
     updated_at: new Date().toISOString(),
   };
 
@@ -509,6 +623,18 @@ export async function testAgentServerConnection(
           ? Number(override.asset_id)
           : null
         : prev.asset_id,
+    network_interface:
+      override?.network_interface !== undefined
+        ? typeof override.network_interface === 'string' && override.network_interface.trim()
+          ? override.network_interface.trim()
+          : null
+        : prev.network_interface,
+    source_ip:
+      override?.source_ip !== undefined
+        ? typeof override.source_ip === 'string' && override.source_ip.trim()
+          ? override.source_ip.trim()
+          : null
+        : prev.source_ip,
     updated_at: prev.updated_at,
   };
 

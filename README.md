@@ -20,7 +20,11 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 - **Restauração Transacional Atômica (`POST /api/sistema/backup/restaurar`):**
   - Cria automaticamente um snapshot de segurança em `.data/backups/pre_restore_YYYYMMDD_HHMMSS.json` antes de qualquer alteração.
   - Executa tudo em **transação SQLite atômica** (com rollback completo em caso de erro), suportando os modos **`Mesclar com dados atuais`** (chaves naturais + remapeamento de `grupo_id`) e **`Substituir tudo`** (com confirmação explícita e trava garantindo pelo menos 1 `Administrador` ativo).
-- **Auditoria & Testes:** operações registradas na entidade **`BackupSistema`** em `auditoria_logs` (com filtro dedicado na aba **Auditoria**) + suíte unitária `src/server/backupService.test.ts` (**79/79 testes aprovados**).
+- **Auditoria & Testes:** operações registradas na entidade **`BackupSistema`** em `auditoria_logs` (com filtro dedicado na aba **Auditoria**) + suíte unitária `src/server/backupService.test.ts`.
+
+### Seleção de Placa de Rede / IP no NetPulse Agente (`System Monitor`)
+- **Detecção de Interfaces Locais (`GET /api/agent/config`):** lista todas as placas IPv4 disponíveis na máquina do agente separadas em **Placas de Rede Físicas** e **Placas Virtuais / VPN** (ignorando loopback e APIPA `169.254.x.x`), com botão **Detectar** para atualização imediata.
+- **Escolha do IP de Monitoramento (`PUT /api/agent/config`, `POST /api/agent/test-connection`):** permite selecionar no painel **Configuração de Servidor (Local)** qual placa de rede/IP (ou modo **Automático**) será enviada ao servidor NetPulse para conciliação do ativo, salvando `network_interface` e `source_ip` em `agent-server-config.json` com acompanhamento automático de DHCP e exibição da placa ativa em **Status do Envio**.
 
 ---
 

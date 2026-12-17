@@ -2389,6 +2389,14 @@ app.put('/api/agent/config', requireAuth, requireRoles('admin', 'operador'), (re
       body.asset_id !== undefined && body.asset_id !== null && body.asset_id !== ''
         ? Number(body.asset_id)
         : null,
+    network_interface:
+      typeof body.network_interface === 'string' && body.network_interface.trim()
+        ? body.network_interface.trim()
+        : null,
+    source_ip:
+      typeof body.source_ip === 'string' && body.source_ip.trim()
+        ? body.source_ip.trim()
+        : null,
   });
   if (result.error) {
     res.status(400).json({ error: result.error });
@@ -2411,6 +2419,18 @@ app.post('/api/agent/test-connection', requireAuth, requireRoles('admin', 'opera
             body.asset_id !== undefined && body.asset_id !== null && body.asset_id !== ''
               ? Number(body.asset_id)
               : null,
+          network_interface:
+            body.network_interface !== undefined
+              ? typeof body.network_interface === 'string' && body.network_interface.trim()
+                ? body.network_interface.trim()
+                : null
+              : undefined,
+          source_ip:
+            body.source_ip !== undefined
+              ? typeof body.source_ip === 'string' && body.source_ip.trim()
+                ? body.source_ip.trim()
+                : null
+              : undefined,
         }
       : undefined,
   );

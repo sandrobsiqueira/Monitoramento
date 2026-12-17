@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   Moon,
+  Network,
   RefreshCw,
   Save,
   ServerCog,
@@ -53,6 +54,8 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
   const [showApiKey, setShowApiKey] = useState(false);
   const [intervalSec, setIntervalSec] = useState('5');
   const [assetId, setAssetId] = useState('');
+  const [selectedNicId, setSelectedNicId] = useState('');
+  const [refreshingNics, setRefreshingNics] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -71,11 +74,59 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
         setHasSavedApiKey(res.config.has_api_key);
         setIntervalSec(String(res.config.interval_sec));
         setAssetId(res.config.asset_id ? String(res.config.asset_id) : '');
+        const nics = res.network_interfaces ?? [];
+        if (res.config.network_interface && res.config.source_ip) {
+          const exact = nics.find(
+            (n) =>
+              n.name.toLowerCase() === res.config.network_interface!.toLowerCase() &&
+              n.ip === res.config.source_ip,
+          );
+          setSelectedNicId(
+            exact ? exact.id : `${res.config.network_interface}|${res.config.source_ip}`,
+          );
+        } else if (res.config.source_ip) {
+          const byIp = nics.find((n) => n.ip === res.config.source_ip);
+          setSelectedNicId(byIp ? byIp.id : `|${res.config.source_ip}`);
+        } else if (res.config.network_interface) {
+          const byName = nics.find(
+            (n) => n.name.toLowerCase() === res.config.network_interface!.toLowerCase(),
+          );
+          setSelectedNicId(byName ? byName.id : `${res.config.network_interface}|`);
+        } else {
+          setSelectedNicId('');
+        }
       }
     } catch {
       // ignore transient poll errors
     }
   }, []);
+
+  function resolveSelectedNicPayload(): {
+    network_interface: string | null;
+    source_ip: string | null;
+  } {
+    if (!selectedNicId) {
+      return { network_interface: null, source_ip: null };
+    }
+    const found = (agentData?.network_interfaces ?? []).find((n) => n.id === selectedNicId);
+    if (found) {
+      return { network_interface: found.name, source_ip: found.ip };
+    }
+    const [rawName = '', rawIp = ''] = selectedNicId.split('|');
+    return {
+      network_interface: rawName.trim() || null,
+      source_ip: rawIp.trim() || null,
+    };
+  }
+
+  async function handleRefreshInterfaces() {
+    setRefreshingNics(true);
+    try {
+      await loadConfig(false);
+    } finally {
+      setRefreshingNics(false);
+    }
+  }
 
   useEffect(() => {
     document.title = 'System Monitor — NetPulse Local';
@@ -91,6 +142,7 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
     setSaving(true);
     setSaveMessage(null);
     try {
+      const nicSelection = resolveSelectedNicPayload();
       const res = await api.saveAgentConfig({
         enabled,
         protocol,
@@ -99,6 +151,8 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
         api_key: apiKey.trim() || undefined,
         interval_sec: Number(intervalSec),
         asset_id: assetId.trim() ? Number(assetId.trim()) : null,
+        network_interface: nicSelection.network_interface,
+        source_ip: nicSelection.source_ip,
       });
       setAgentData(res);
       setHasSavedApiKey(res.config.has_api_key);
@@ -122,12 +176,15 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
     setTestResult(null);
     setSaveMessage(null);
     try {
+      const nicSelection = resolveSelectedNicPayload();
       const res = await api.testAgentConnection({
         protocol,
         server_host: serverHost.trim(),
         server_port: Number(serverPort),
         api_key: apiKey.trim() || undefined,
         asset_id: assetId.trim() ? Number(assetId.trim()) : null,
+        network_interface: nicSelection.network_interface,
+        source_ip: nicSelection.source_ip,
       });
       setTestResult(res);
       void loadConfig(false);
@@ -148,6 +205,11 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
   }
 
   const connStatus = agentData?.status;
+  const detectedNics = agentData?.network_interfaces ?? [];
+  const physicalNics = detectedNics.filter((n) => !n.is_virtual);
+  const virtualNics = detectedNics.filter((n) => n.is_virtual);
+  const selectedNicMissing =
+    Boolean(selectedNicId) && !detectedNics.some((n) => n.id === selectedNicId);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -386,6 +448,69 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
                   </div>
                 </div>
 
+                {/* Seleção de Placa de Rede / IP Local para Monitoramento */}
+                <div>
+                  <label
+                    htmlFor="agent-nic-select"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    <Network className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-hidden="true" />
+                    <span>Placa de Rede / IP para Monitoramento</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      id="agent-nic-select"
+                      value={selectedNicId}
+                      onChange={(e) => setSelectedNicId(e.target.value)}
+                      className="flex-1 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-sky-600 focus:outline-none"
+                    >
+                      <option value="">
+                        Automático (detectar placa de rede principal)
+                      </option>
+                      {selectedNicMissing && (
+                        <option value={selectedNicId}>
+                          {selectedNicId.replace('|', ' — ')} (salva · atualmente offline)
+                        </option>
+                      )}
+                      {physicalNics.length > 0 && (
+                        <optgroup label="Placas de Rede Físicas">
+                          {physicalNics.map((nic) => (
+                            <option key={nic.id} value={nic.id}>
+                              {nic.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {virtualNics.length > 0 && (
+                        <optgroup label="Placas Virtuais / VPN">
+                          {virtualNics.map((nic) => (
+                            <option key={nic.id} value={nic.id}>
+                              {nic.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshInterfaces()}
+                      disabled={refreshingNics}
+                      title="Atualizar placas de rede detectadas nesta máquina"
+                      aria-label="Atualizar placas de rede"
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${refreshingNics ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span className="hidden sm:inline">Detectar</span>
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Define qual IP e MAC desta máquina serão enviados ao Servidor NetPulse para conciliação e monitoramento.
+                  </p>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
@@ -470,6 +595,12 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-500 font-sans">Destino:</span>
                     <span className="text-slate-900 truncate">{connStatus?.server_url ?? '-'}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500 font-sans">Placa de Rede:</span>
+                    <span className="text-slate-900 font-sans font-medium truncate">
+                      {connStatus?.local_interface ?? 'Automática'}
+                    </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-500 font-sans">IP / MAC Local:</span>

@@ -904,6 +904,16 @@ export interface MachineHardwareSnapshot {
 
 // ---------- SYSTEM MONITOR (MODO AGENTE CLIENTE) ----------
 
+export interface AgentNetworkInterfaceOption {
+  id: string;
+  name: string;
+  ip: string;
+  netmask: string;
+  mac: string | null;
+  is_virtual: boolean;
+  label: string;
+}
+
 export interface AgentServerConfigPublic {
   enabled: boolean;
   protocol: 'http' | 'https';
@@ -912,6 +922,8 @@ export interface AgentServerConfigPublic {
   has_api_key: boolean;
   interval_sec: number;
   asset_id: number | null;
+  network_interface: string | null;
+  source_ip: string | null;
   updated_at: string | null;
 }
 
@@ -924,6 +936,8 @@ export interface AgentServerConfigUpdatePayload {
   clear_api_key?: boolean;
   interval_sec: number;
   asset_id?: number | null;
+  network_interface?: string | null;
+  source_ip?: string | null;
 }
 
 export interface AgentConnectionStatus {
@@ -938,6 +952,7 @@ export interface AgentConnectionStatus {
   matched_asset_name: string | null;
   matched_asset_id: number | null;
   local_hostname: string;
+  local_interface: string | null;
   local_ip: string | null;
   local_mac: string | null;
 }
@@ -945,6 +960,7 @@ export interface AgentConnectionStatus {
 export interface AgentConfigResponse {
   config: AgentServerConfigPublic;
   status: AgentConnectionStatus;
+  network_interfaces: AgentNetworkInterfaceOption[];
 }
 
 export interface AgentTestConnectionResponse {
