@@ -1,16 +1,25 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.5`  
+**Versão Atual:** `v1.1.9.6`  
 **Autor:** Sandro B. Siqueira
 
 O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), **Backup e Restauração portáteis com integridade SHA-256**, auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.5.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.5.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.6.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.6.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **seleção de placa de rede/IP local**, **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9.5`
+## Novidades da Versão `1.1.9.6`
+
+### Seleção de Placa de Rede / IP no NetPulse Agente (`System Monitor`)
+- **Detecção de Interfaces Locais (`GET /api/agent/config`):** identifica e lista automaticamente todas as placas de rede IPv4 locais, separando **Placas de Rede Físicas** primeiro e **Placas Virtuais / VPN** em seguida (ignorando loopback e APIPA `169.254.x.x`), com botão **Detectar** no painel **Configuração de Servidor (Local)** para recarregar interfaces sem reiniciar o agente.
+- **Escolha do IP de Monitoramento (`PUT /api/agent/config`, `POST /api/agent/test-connection`):** permite escolher exatamente qual placa de rede/IP (ou modo **Automático**) será enviada ao servidor NetPulse para conciliação do ativo, salvando `network_interface` e `source_ip` em `agent-server-config.json` (com suporte opcional às variáveis `NETPULSE_AGENT_INTERFACE` e `NETPULSE_AGENT_SOURCE_IP`).
+- **Acompanhamento de DHCP & Status ao Vivo:** caso a interface escolhida receba um novo IP via DHCP, o agente acompanha automaticamente o endereço da placa selecionada e exibe a interface ativa diretamente no card **Status do Envio** do **System Monitor** (`src/server/agentForwarder.ts`, `src/components/SystemMonitorShell.tsx` e suíte `src/server/agentForwarder.test.ts`).
+
+---
+
+## Resumo da Versão `1.1.9.5`
 
 ### Backup e Restauração de Dados Portáteis (Exclusivo `Administrador`)
 - **Nova Aba "Backup e Restauração" em Configurações do Sistema:** posicionada diretamente ao lado de **Configurações / SMTP** (`DatabaseBackup`), oculta para perfis que não sejam `Administrador` e protegida no backend com `403 Forbidden`.
@@ -21,10 +30,6 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
   - Cria automaticamente um snapshot de segurança em `.data/backups/pre_restore_YYYYMMDD_HHMMSS.json` antes de qualquer alteração.
   - Executa tudo em **transação SQLite atômica** (com rollback completo em caso de erro), suportando os modos **`Mesclar com dados atuais`** (chaves naturais + remapeamento de `grupo_id`) e **`Substituir tudo`** (com confirmação explícita e trava garantindo pelo menos 1 `Administrador` ativo).
 - **Auditoria & Testes:** operações registradas na entidade **`BackupSistema`** em `auditoria_logs` (com filtro dedicado na aba **Auditoria**) + suíte unitária `src/server/backupService.test.ts`.
-
-### Seleção de Placa de Rede / IP no NetPulse Agente (`System Monitor`)
-- **Detecção de Interfaces Locais (`GET /api/agent/config`):** lista todas as placas IPv4 disponíveis na máquina do agente separadas em **Placas de Rede Físicas** e **Placas Virtuais / VPN** (ignorando loopback e APIPA `169.254.x.x`), com botão **Detectar** para atualização imediata.
-- **Escolha do IP de Monitoramento (`PUT /api/agent/config`, `POST /api/agent/test-connection`):** permite selecionar no painel **Configuração de Servidor (Local)** qual placa de rede/IP (ou modo **Automático**) será enviada ao servidor NetPulse para conciliação do ativo, salvando `network_interface` e `source_ip` em `agent-server-config.json` com acompanhamento automático de DHCP e exibição da placa ativa em **Status do Envio**.
 
 ---
 
@@ -217,26 +222,26 @@ Acesse `http://localhost:3010` (abre diretamente no System Monitor Full HD sem l
 ```powershell
 npm.cmd run lint
 npm.cmd run build
-npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/utils/batchRegistration.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/backupService.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
+npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.test.ts src/utils/painelNoc.test.ts src/utils/batchRegistration.test.ts src/server/agentForwarder.test.ts src/server/agentMode.test.ts src/server/authLogic.test.ts src/server/backupService.test.ts src/server/emailService.test.ts src/server/networkProbe.test.ts src/server/snmpClient.test.ts
 ```
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.5`)
+## Como Gerar os Instaladores Windows (`1.1.9.6`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.5.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.6.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.5.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.6.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.5.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.5.exe`
+- `release/NetPulse-Local-Setup-1.1.9.6.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.6.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

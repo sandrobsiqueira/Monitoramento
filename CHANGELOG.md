@@ -2,6 +2,13 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.6] - 2026-12-17
+
+### Adicionado
+- **Seleção de Placa de Rede / IP no NetPulse Agente (`src/server/agentForwarder.ts`, `src/components/SystemMonitorShell.tsx`):**
+  - Detecção automática de todas as interfaces IPv4 locais (separando **Placas de Rede Físicas** e **Placas Virtuais / VPN** e ignorando loopback/APIPA) com botão **Detectar** no painel **Configuração de Servidor (Local)** do **System Monitor**.
+  - Escolha da placa/IP usado para identificação e envio de telemetria ao servidor NetPulse (persistida em `agent-server-config.json` via `network_interface` e `source_ip`, com acompanhamento automático de DHCP na interface selecionada, exibição em **Status do Envio** e fallback automático) + suíte de testes `src/server/agentForwarder.test.ts`.
+
 ## [1.1.9.5] - 2026-12-16
 
 ### Adicionado
@@ -11,9 +18,6 @@ Todas as alterações relevantes deste projeto serão documentadas neste arquivo
   - Exportação portátil em `.json` (`netpulse_backup_YYYYMMDD_HHMMSS.json`) com `metadata` (`schema_version: 2005`) e **checksum SHA-256 canônico**, preservando hashes `scrypt` de usuários e credencial SMTP criptografada sem expor senhas em texto puro, além de seções selecionáveis (`Usuários e Perfis`, `Ativos e Inventário`, `Grupos de Ativos`, `Faixas Favoritas`, `SMTP/Alertas` e opcional `Histórico de Falhas`).
   - Restauração em **transação SQLite atômica** com rollback automático, geração prévia de snapshot de segurança em `.data/backups/pre_restore_YYYYMMDD_HHMMSS.json`, suporte aos modos **`mesclar`** (chaves naturais + remapeamento de `grupo_id`) e **`substituir`** (com confirmação explícita e proteção contra remoção do último `Administrador` ativo).
   - Registro automático em `auditoria_logs` (`entidade: "BackupSistema"`) com filtro dedicado em `AuditLogsPanel.tsx` e suíte de testes `src/server/backupService.test.ts`.
-- **Seleção de Placa de Rede / IP no NetPulse Agente (`src/server/agentForwarder.ts`, `src/components/SystemMonitorShell.tsx`):**
-  - Detecção automática de todas as interfaces IPv4 locais (separando **Placas de Rede Físicas** e **Placas Virtuais / VPN** e ignorando loopback/APIPA) com botão **Detectar** no painel **Configuração de Servidor (Local)** do **System Monitor**.
-  - Escolha da placa/IP usado para identificação e envio de telemetria ao servidor NetPulse (persistida em `agent-server-config.json` via `network_interface` e `source_ip`, com acompanhamento automático de DHCP na interface selecionada e fallback automático) + suíte de testes `src/server/agentForwarder.test.ts`.
 
 ## [1.1.9.4] - 2026-12-16
 

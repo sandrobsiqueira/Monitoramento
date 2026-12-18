@@ -363,7 +363,7 @@ function buildBackupPayloadFromDb(
   return {
     metadata: {
       app_name: 'NetPulse Local',
-      app_version: pkg.version || '1.1.9.5',
+      app_version: pkg.version || '1.1.9.6',
       schema_version: getLatestSchemaVersion(),
       format_version: BACKUP_FORMAT_VERSION,
       generated_at: new Date().toISOString(),
