@@ -49,6 +49,7 @@ import {
   showAllTelemetryIds,
   toggleHiddenTelemetryId,
 } from '../utils/telemetryVisibility';
+import { summarizeAssetsByGroup } from '../utils/painelNoc';
 import { GroupBadge, GroupIcon, GroupSelect } from './GroupIcon';
 
 interface MonitoringViewProps {
@@ -284,6 +285,25 @@ export function MonitoringView({
     }
   }
 
+  const summary = snapshot?.summary ?? {
+    total: 0,
+    online: 0,
+    alerta: 0,
+    offline: 0,
+    servidores: 0,
+    switches: 0,
+    perifericos: 0,
+    byGroup: [],
+  };
+  const groupSummary = useMemo(
+    () =>
+      summary.byGroup && summary.byGroup.length > 0
+        ? summary.byGroup
+        : summarizeAssetsByGroup(allAssets, groups),
+    [summary.byGroup, allAssets, groups],
+  );
+  const alerts: ActiveScreenAlert[] = snapshot?.activeAlerts ?? [];
+
   if (loading && !snapshot) {
     return (
       <div className="space-y-6" aria-busy="true">
@@ -297,16 +317,11 @@ export function MonitoringView({
     );
   }
 
-  const summary = snapshot?.summary ?? {
-    total: 0,
-    online: 0,
-    alerta: 0,
-    offline: 0,
-    servidores: 0,
-    switches: 0,
-    perifericos: 0,
-  };
-  const alerts: ActiveScreenAlert[] = snapshot?.activeAlerts ?? [];
+  function handleSelectGroupFromSummary(grupoId: number | null) {
+    const nextValue = grupoId === null ? 'sem_grupo' : String(grupoId);
+    setActiveTab('live');
+    setGroupFilter((prev) => (prev === nextValue ? 'todos' : nextValue));
+  }
 
   return (
     <div className="space-y-6">
@@ -394,9 +409,50 @@ export function MonitoringView({
           <p className="mt-2 font-display text-2xl sm:text-3xl font-semibold text-slate-900 tabular-nums">
             {summary.total}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {summary.servidores} serv. · {summary.switches} sw. · {summary.perifericos} perif.
-          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 leading-snug">
+            {groupSummary.length === 0 ? (
+              <span>Nenhum ativo cadastrado</span>
+            ) : (
+              groupSummary.map((item, idx) => {
+                const filterKey = item.grupo_id === null ? 'sem_grupo' : String(item.grupo_id);
+                const isSelected = groupFilter === filterKey;
+                return (
+                  <React.Fragment key={filterKey}>
+                    {idx > 0 && (
+                      <span aria-hidden="true" className="text-slate-300 select-none">
+                        ·
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleSelectGroupFromSummary(item.grupo_id)}
+                      title={
+                        isSelected
+                          ? `Remover filtro do grupo ${item.nome}`
+                          : `Filtrar monitoramento por ${item.nome}`
+                      }
+                      aria-pressed={isSelected}
+                      className={`inline-flex items-center gap-1 rounded px-1 -mx-1 py-0.5 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'text-sky-700 font-semibold bg-sky-50'
+                          : 'hover:text-sky-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {item.cor && (
+                        <span
+                          aria-hidden="true"
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: item.cor }}
+                        />
+                      )}
+                      <span className="tabular-nums font-medium">{item.count}</span>
+                      <span>{item.nome}</span>
+                    </button>
+                  </React.Fragment>
+                );
+              })
+            )}
+          </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">

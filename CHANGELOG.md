@@ -2,12 +2,20 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
-## [1.1.9.6] - 2026-12-17
+## [1.1.9.6] - 2026-12-25
 
 ### Adicionado
+- **Auto-Refresh Resiliente & Anti-Cache no Painel NOC (`/painel` — `src/utils/painelNoc.ts`, `src/components/PainelNocView.tsx`, `src/services/api.ts`, `server.ts`):**
+  - Substituição do `setInterval` paralelo por `createChainedPollScheduler` com `setTimeout` encadeado de `5s` (`try / catch / finally`), garantindo sobrevivência a erros transitórios e impedindo timers duplicados em `Pausar Coleta`, `Retomar Coleta` e `Verificar Rede Agora`.
+  - Anti-cache obrigatório no frontend (`cache: 'no-store'`, `'Cache-Control': 'no-cache'`, `?_t=${Date.now()}`) e no backend (`ETag` desabilitado + `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` e `Pragma: no-cache` em `/api`).
+  - Atualização sincronizada ao vivo do **Drawer de Telemetria** (`AssetDetailDrawer.tsx` migrado para `setTimeout` encadeado sem fechar a gaveta) e do **Histórico de Falhas e Interrupções** (`FailureLogsPanel.tsx` em modo silencioso preservando filtros/página).
+  - Isolamento de exceções por ativo no coletor em segundo plano (`src/server/monitorEngine.ts`).
+- **Resumo Dinâmico por Grupos de Ativos no Card "Ativos Monitorados" (`server.ts`, `src/components/MonitoringView.tsx`, `src/components/PainelNocView.tsx`):**
+  - Novo campo `summary.byGroup` (`summarizeAssetsByGroup`) contabilizando todos os ativos cadastrados independentemente do modo de monitoramento (`Somente Ping`, `SNMP + Ping` ou `Cliente + Ping`) e agrupando-os dinamicamente pelos Grupos de Ativos reais (+ `Sem grupo` ao final).
+  - Subtítulo responsivo com `flex-wrap` e filtro clicável por grupo diretamente no card em **Monitoramento** e no **Painel `/painel`**.
 - **Seleção de Placa de Rede / IP no NetPulse Agente (`src/server/agentForwarder.ts`, `src/components/SystemMonitorShell.tsx`):**
   - Detecção automática de todas as interfaces IPv4 locais (separando **Placas de Rede Físicas** e **Placas Virtuais / VPN** e ignorando loopback/APIPA) com botão **Detectar** no painel **Configuração de Servidor (Local)** do **System Monitor**.
-  - Escolha da placa/IP usado para identificação e envio de telemetria ao servidor NetPulse (persistida em `agent-server-config.json` via `network_interface` e `source_ip`, com acompanhamento automático de DHCP na interface selecionada, exibição em **Status do Envio** e fallback automático) + suíte de testes `src/server/agentForwarder.test.ts`.
+  - Escolha da placa/IP usado para identificação e envio de telemetria ao servidor NetPulse (persistida em `agent-server-config.json` via `network_interface` e `source_ip`, com acompanhamento automático de DHCP na interface selecionada, exibição em **Status do Envio** e fallback automático) + suíte de testes `src/server/agentForwarder.test.ts` e `src/utils/painelNoc.test.ts`.
 
 ## [1.1.9.5] - 2026-12-16
 

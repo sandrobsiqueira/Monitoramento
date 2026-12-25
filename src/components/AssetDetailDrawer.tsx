@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -23,18 +23,32 @@ import {
   statusLabel,
 } from '../utils/validation';
 import { GroupBadge } from './GroupIcon';
+import { createChainedPollScheduler, type ChainedPollScheduler } from '../utils/painelNoc';
 
 interface AssetDetailDrawerProps {
   asset: NetworkAsset | null;
   theme: ThemeMode;
   onClose: () => void;
+  paused?: boolean;
+  refreshSignal?: number;
+  refreshIntervalMs?: number;
 }
 
-export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerProps) {
+export function AssetDetailDrawer({
+  asset,
+  theme,
+  onClose,
+  paused = false,
+  refreshSignal,
+  refreshIntervalMs = 3000,
+}: AssetDetailDrawerProps) {
   const [liveAsset, setLiveAsset] = useState<NetworkAsset | null>(asset);
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
   const [logs, setLogs] = useState<IncidentLog[]>([]);
   const [loading, setLoading] = useState(false);
+  const schedulerRef = useRef<ChainedPollScheduler | null>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   useEffect(() => {
     setLiveAsset(asset);
@@ -65,29 +79,70 @@ export function AssetDetailDrawer({ asset, theme, onClose }: AssetDetailDrawerPr
     : undefined;
 
   useEffect(() => {
-    if (!asset) return;
+    if (!asset) {
+      schedulerRef.current?.stop();
+      schedulerRef.current = null;
+      return;
+    }
+
+    const assetId = asset.id;
     let active = true;
+    let firstLoad = true;
+
     const load = async () => {
       try {
-        const res = await api.getAssetHistory(asset.id);
+        const res = await api.getAssetHistory(assetId);
         if (!active) return;
         setLiveAsset(res.asset);
         setHistory(res.history);
         setLogs(res.logs);
-      } catch {
-        // ignore transient polling error
       } finally {
-        if (active) setLoading(false);
+        if (active && firstLoad) {
+          firstLoad = false;
+          setLoading(false);
+        }
       }
     };
+
     setLoading(true);
-    void load();
-    const timer = setInterval(() => void load(), 3000);
+    const scheduler = createChainedPollScheduler(load, {
+      intervalMs: refreshIntervalMs,
+      onError: (err) => {
+        console.error(`[AssetDetailDrawer] Falha ao atualizar telemetria do ativo #${assetId}:`, err);
+      },
+    });
+    schedulerRef.current = scheduler;
+
+    if (pausedRef.current) {
+      scheduler.pause();
+      void scheduler.triggerNow();
+    } else {
+      scheduler.start();
+    }
+
     return () => {
       active = false;
-      clearInterval(timer);
+      scheduler.stop();
+      if (schedulerRef.current === scheduler) {
+        schedulerRef.current = null;
+      }
     };
-  }, [asset?.id]);
+  }, [asset?.id, refreshIntervalMs]);
+
+  useEffect(() => {
+    const scheduler = schedulerRef.current;
+    if (!scheduler) return;
+    if (paused) {
+      scheduler.pause();
+    } else if (scheduler.isPaused()) {
+      scheduler.resume();
+    }
+  }, [paused]);
+
+  useEffect(() => {
+    if (!asset || !refreshSignal || refreshSignal <= 0) return;
+    void schedulerRef.current?.triggerNow();
+  }, [asset?.id, refreshSignal]);
 
   if (!asset) return null;
 

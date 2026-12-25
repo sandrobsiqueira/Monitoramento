@@ -120,6 +120,7 @@ import {
   validateAssetInput,
   validateUserInput,
 } from './src/utils/validation';
+import { summarizeAssetsByGroup } from './src/utils/painelNoc';
 
 interface AuthenticatedRequest extends Request {
   authUser?: UserRecord;
@@ -132,6 +133,13 @@ if (!isAgentMode()) {
 
 const app = express();
 app.disable('x-powered-by');
+app.set('etag', false);
+app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
 app.use('/api/sistema/backup', express.json({ limit: '25mb' }));
 app.use(express.json({ limit: '2mb' }));
 
@@ -1271,6 +1279,7 @@ function buildMonitoringSnapshot(grupoFilter?: string) {
     servidores: assets.filter((a) => a.asset_type === 'servidor').length,
     switches: assets.filter((a) => a.asset_type === 'switch').length,
     perifericos: assets.filter((a) => a.asset_type === 'periferico').length,
+    byGroup: summarizeAssetsByGroup(assets),
   };
 
   return {

@@ -740,9 +740,16 @@ export async function runMonitoringTick(forceAll = false): Promise<void> {
 
     if (dueRows.length === 0) return;
 
-    await runWithConcurrency(dueRows, MAX_CONCURRENT_PROBES, (row) =>
-      sampleAsset(row, { isManual: forceAll }),
-    );
+    await runWithConcurrency(dueRows, MAX_CONCURRENT_PROBES, async (row) => {
+      try {
+        return await sampleAsset(row, { isManual: forceAll });
+      } catch (err) {
+        console.error(`[monitorEngine] Erro ao sondar ativo #${row.id} (${row.ip_address}):`, err);
+        return enrichAssetWithRuntime(mapAssetRow(row));
+      }
+    });
+  } catch (err) {
+    console.error('[monitorEngine] Erro no ciclo de monitoramento em segundo plano:', err);
   } finally {
     if (!forceAll) {
       state.tickInProgress = false;

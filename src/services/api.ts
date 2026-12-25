@@ -42,6 +42,7 @@ import type {
   TelemetryPoint,
   UserRecord,
 } from '../types/models';
+import { appendCacheBuster } from '../utils/painelNoc';
 
 // In-memory session token (never persisted in localStorage/sessionStorage)
 let authToken: string | null = null;
@@ -75,6 +76,17 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     throw new Error(errorMessage);
   }
   return (await res.json()) as T;
+}
+
+async function requestNoCache<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  headers.set('Cache-Control', 'no-cache');
+  headers.set('Pragma', 'no-cache');
+  return request<T>(appendCacheBuster(url), {
+    ...options,
+    cache: 'no-store',
+    headers,
+  });
 }
 
 export const api = {
@@ -201,7 +213,7 @@ export const api = {
   // Assets
   listAssets(grupoId?: string): Promise<{ assets: NetworkAsset[] }> {
     const qs = grupoId && grupoId !== 'todos' ? `?grupo_id=${encodeURIComponent(grupoId)}` : '';
-    return request<{ assets: NetworkAsset[] }>(`/api/assets${qs}`);
+    return requestNoCache<{ assets: NetworkAsset[] }>(`/api/assets${qs}`);
   },
 
   createAsset(payload: {
@@ -271,16 +283,16 @@ export const api = {
 
   // Monitoring
   getMonitoringSnapshot(): Promise<MonitoringSnapshotResponse> {
-    return request<MonitoringSnapshotResponse>('/api/monitoring/snapshot');
+    return requestNoCache<MonitoringSnapshotResponse>('/api/monitoring/snapshot');
   },
 
   getMachineHardware(ativoId?: number | null): Promise<MachineHardwareSnapshot> {
     const qs = ativoId ? `?ativo_id=${encodeURIComponent(String(ativoId))}` : '';
-    return request<MachineHardwareSnapshot>(`/api/hardware/maquina${qs}`);
+    return requestNoCache<MachineHardwareSnapshot>(`/api/hardware/maquina${qs}`);
   },
 
   checkAllAssetsNow(): Promise<MonitoringSnapshotResponse> {
-    return request<MonitoringSnapshotResponse>('/api/monitoring/check-all', {
+    return requestNoCache<MonitoringSnapshotResponse>('/api/monitoring/check-all', {
       method: 'POST',
     });
   },
@@ -290,7 +302,7 @@ export const api = {
     history: TelemetryPoint[];
     logs: IncidentLog[];
   }> {
-    return request(`/api/monitoring/assets/${id}/history`);
+    return requestNoCache(`/api/monitoring/assets/${id}/history`);
   },
 
   setEngineRunning(running: boolean): Promise<{ engineRunning: boolean }> {
@@ -354,7 +366,7 @@ export const api = {
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<AssetFailureLogListResponse>(`/api/logs/falhas${suffix}`);
+    return requestNoCache<AssetFailureLogListResponse>(`/api/logs/falhas${suffix}`);
   },
 
   listEmails(): Promise<{
@@ -636,7 +648,7 @@ export const api = {
 
   // Asset Groups
   listGroups(): Promise<{ groups: AssetGroup[] }> {
-    return request<{ groups: AssetGroup[] }>('/api/groups');
+    return requestNoCache<{ groups: AssetGroup[] }>('/api/groups');
   },
 
   createGroup(payload: AssetGroupPayload): Promise<{ group: AssetGroup }> {

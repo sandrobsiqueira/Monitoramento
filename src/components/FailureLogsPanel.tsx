@@ -23,6 +23,7 @@ import { PaginationBar } from './PaginationBar';
 interface FailureLogsPanelProps {
   assets?: NetworkAsset[];
   groups?: AssetGroup[];
+  refreshSignal?: number;
 }
 
 const FAILURE_EVENT_META: Record<
@@ -54,6 +55,7 @@ const FAILURE_EVENT_META: Record<
 export function FailureLogsPanel({
   assets: propAssets,
   groups: propGroups,
+  refreshSignal,
 }: FailureLogsPanelProps) {
   const [logs, setLogs] = useState<AssetFailureLog[]>([]);
   const [total, setTotal] = useState(0);
@@ -100,8 +102,10 @@ export function FailureLogsPanel({
     };
   }, [propAssets, propGroups]);
 
-  const loadLogs = useCallback(async () => {
-    setLoading(true);
+  const loadLogs = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await api.listFailureLogs({
@@ -119,9 +123,14 @@ export function FailureLogsPanel({
       setLogs(res.logs);
       setTotal(res.total);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar histórico de falhas.');
+      console.error('[FailureLogsPanel] Falha ao atualizar histórico de falhas:', err);
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Erro ao carregar histórico de falhas.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [
     ativoId,
@@ -137,8 +146,13 @@ export function FailureLogsPanel({
   ]);
 
   useEffect(() => {
-    void loadLogs();
+    void loadLogs(false);
   }, [loadLogs]);
+
+  useEffect(() => {
+    if (!refreshSignal || refreshSignal <= 0) return;
+    void loadLogs(true);
+  }, [refreshSignal, loadLogs]);
 
   const hasActiveFilters =
     ativoId !== 'todos' ||

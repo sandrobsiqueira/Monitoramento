@@ -12,7 +12,21 @@ O **NetPulse Local** é uma plataforma completa, independente e de baixa latênc
 
 ## Novidades da Versão `1.1.9.6`
 
-### Seleção de Placa de Rede / IP no NetPulse Agente (`System Monitor`)
+### 1. Auto-Refresh Resiliente & Anti-Cache no Painel NOC (`/painel`)
+- **Ciclo `setTimeout` Encadeado (5s) sem Timers Duplicados (`src/utils/painelNoc.ts`, `src/components/PainelNocView.tsx`, `src/App.tsx`):**
+  - Substituído o `setInterval` paralelo por `createChainedPollScheduler`, agendando o próximo ciclo de 5 segundos somente após o término da requisição atual dentro de `try / catch / finally`, preservando todos os filtros, busca, página, colunas e posição da barra.
+  - **`Pausar Coleta` / `Retomar Coleta`** disponível para todos os perfis no `/painel` (incluindo `monitoramento`, mantendo RBAC intacto), alternando o indicador entre **`Ao vivo`** e **`Pausado`** e executando busca imediata ao retomar.
+  - **`Verificar Rede Agora`** executa atualização imediata sem duplicar timers; o **Drawer de Telemetria (`AssetDetailDrawer.tsx`)** e o **Histórico de Falhas (`FailureLogsPanel.tsx`)** atualizam automaticamente sem fechar nem resetar filtros.
+- **Anti-Cache Obrigatório (Frontend + Backend — `src/services/api.ts`, `server.ts`, `src/server/monitorEngine.ts`):**
+  - Requisições de monitoramento enviam `cache: 'no-store'`, headers `'Cache-Control': 'no-cache'` / `'Pragma': 'no-cache'` e query string `?_t=${Date.now()}`.
+  - Backend Express desabilita `ETag` e aplica `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache` e `Expires: 0` em `/api`, com isolamento de exceções por ativo no worker contínuo (`runMonitoringTick`).
+
+### 2. Card "Ativos Monitorados" com Resumo Dinâmico por Grupos de Ativos
+- **Contabilização Real de Todos os Ativos (`server.ts`, `src/components/MonitoringView.tsx`, `src/components/PainelNocView.tsx`):**
+  - Substituída a classificação fixa (`serv. / sw. / perif.`) pelo campo dinâmico `summary.byGroup` (`summarizeAssetsByGroup`), contabilizando **todos os ativos cadastrados** independentemente do modo de monitoramento (`Somente Ping`, `Telemetria SNMP + Ping` ou `Telemetria Cliente + Ping`).
+  - Exibe dinamicamente todos os **Grupos de Ativos** com ao menos `1` ativo (e `Sem grupo` ao final quando aplicável), com layout responsivo `flex-wrap` e **clique direto para filtrar a grade** pelo grupo selecionado.
+
+### 3. Seleção de Placa de Rede / IP no NetPulse Agente (`System Monitor`)
 - **Detecção de Interfaces Locais (`GET /api/agent/config`):** identifica e lista automaticamente todas as placas de rede IPv4 locais, separando **Placas de Rede Físicas** primeiro e **Placas Virtuais / VPN** em seguida (ignorando loopback e APIPA `169.254.x.x`), com botão **Detectar** no painel **Configuração de Servidor (Local)** para recarregar interfaces sem reiniciar o agente.
 - **Escolha do IP de Monitoramento (`PUT /api/agent/config`, `POST /api/agent/test-connection`):** permite escolher exatamente qual placa de rede/IP (ou modo **Automático**) será enviada ao servidor NetPulse para conciliação do ativo, salvando `network_interface` e `source_ip` em `agent-server-config.json` (com suporte opcional às variáveis `NETPULSE_AGENT_INTERFACE` e `NETPULSE_AGENT_SOURCE_IP`).
 - **Acompanhamento de DHCP & Status ao Vivo:** caso a interface escolhida receba um novo IP via DHCP, o agente acompanha automaticamente o endereço da placa selecionada e exibe a interface ativa diretamente no card **Status do Envio** do **System Monitor** (`src/server/agentForwarder.ts`, `src/components/SystemMonitorShell.tsx` e suíte `src/server/agentForwarder.test.ts`).

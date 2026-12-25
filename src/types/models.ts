@@ -331,6 +331,14 @@ export interface AuthSessionResponse {
   user: UserRecord;
 }
 
+export interface MonitoringGroupCount {
+  grupo_id: number | null;
+  nome: string;
+  cor: string | null;
+  icone?: string | null;
+  count: number;
+}
+
 export interface MonitoringSnapshotResponse {
   assets: NetworkAsset[];
   activeAlerts: ActiveScreenAlert[];
@@ -344,6 +352,7 @@ export interface MonitoringSnapshotResponse {
     servidores: number;
     switches: number;
     perifericos: number;
+    byGroup?: MonitoringGroupCount[];
   };
 }
 

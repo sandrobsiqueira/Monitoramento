@@ -45,6 +45,8 @@ export default function App() {
   const [groups, setGroups] = useState<AssetGroup[]>([]);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
+  const [painelPaused, setPainelPaused] = useState(false);
+  const [painelRefreshSignal, setPainelRefreshSignal] = useState(0);
 
   // Trigger counters to open create modals from the contextual top bar button
   const [inventoryCreateSignal, setInventoryCreateSignal] = useState(0);
@@ -126,8 +128,17 @@ export default function App() {
     }
   }, []);
 
+  const isPainelRoute = Boolean(
+    user && !isAgentShellMode && (isRoleRestrictedToPainel(user.role) || isPainelPathname(pathname)),
+  );
+
   useEffect(() => {
     if (!user || isAgentShellMode) return;
+    if (isPainelRoute) {
+      // A rota /painel gerencia seu próprio loop resiliente de 5s (setTimeout encadeado)
+      setSnapshotLoading((prev) => (snapshot === null ? true : prev));
+      return;
+    }
     setSnapshotLoading(true);
     void fetchSnapshot();
     void fetchGroups();
@@ -135,7 +146,7 @@ export default function App() {
       void fetchSnapshot();
     }, 3000);
     return () => clearInterval(timer);
-  }, [user, isAgentShellMode, fetchSnapshot, fetchGroups]);
+  }, [user, isAgentShellMode, isPainelRoute, fetchSnapshot, fetchGroups]);
 
   function handleAuthenticated(session: AuthSessionResponse) {
     setApiToken(session.token);
@@ -217,24 +228,31 @@ export default function App() {
           theme={theme}
           onToggleTheme={toggleTheme}
           onLogout={handleLogout}
-          onRefresh={async () => {
-            const fresh = await api.checkAllAssetsNow();
+          onSnapshotUpdated={(fresh) => {
             setSnapshot(fresh);
+            setSnapshotLoading(false);
           }}
-          onReadOnlyRefresh={async () => {
-            await fetchSnapshot();
-            await fetchGroups();
+          onGroupsUpdated={(freshGroups) => {
+            setGroups(freshGroups);
+          }}
+          onSessionExpired={() => {
+            setApiToken(null);
+            setUser(null);
           }}
           onToggleEngine={async (running) => {
             await api.setEngineRunning(running);
-            await fetchSnapshot();
           }}
           onSelectAsset={(asset) => setSelectedAssetId(asset.id)}
+          onPausedChange={setPainelPaused}
+          onRefreshTick={() => setPainelRefreshSignal((n) => n + 1)}
         />
         <AssetDetailDrawer
           asset={selectedAsset}
           theme={theme}
           onClose={() => setSelectedAssetId(null)}
+          paused={painelPaused}
+          refreshSignal={painelRefreshSignal}
+          refreshIntervalMs={5000}
         />
       </>
     );

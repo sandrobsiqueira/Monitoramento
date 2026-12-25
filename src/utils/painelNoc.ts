@@ -1,9 +1,131 @@
-import type { AssetStatus, NetworkAsset, UserRole } from '../types/models';
+import type {
+  AssetGroup,
+  AssetStatus,
+  MonitoringGroupCount,
+  NetworkAsset,
+  UserRole,
+} from '../types/models';
 
 export const PAINEL_COLUMNS_STORAGE_KEY = 'netpulse_painel_columns';
 export const PAINEL_PAGE_SIZE_STORAGE_KEY = 'netpulse_painel_page_size';
 export const PAINEL_SORT_FAULTS_STORAGE_KEY = 'netpulse_painel_sort_faults';
 export const PAINEL_DOCK_STORAGE_KEY = 'netpulse_painel_dock_position';
+export const PAINEL_REFRESH_INTERVAL_MS = 5000;
+
+export function appendCacheBuster(url: string, timestamp: number = Date.now()): string {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}_t=${timestamp}`;
+}
+
+export interface ChainedPollSchedulerOptions {
+  intervalMs?: number;
+  onError?: (err: unknown) => void;
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface ChainedPollScheduler {
+  start: () => void;
+  pause: () => void;
+  resume: () => void;
+  triggerNow: (customRun?: () => Promise<void>) => Promise<void>;
+  stop: () => void;
+  isPaused: () => boolean;
+  isInFlight: () => boolean;
+}
+
+/**
+ * Ciclo resiliente com setTimeout encadeado:
+ * - O próximo ciclo só é agendado após a requisição atual terminar (try / catch / finally).
+ * - Erros transitórios chamam onError e mantêm o loop ativo para tentar novamente.
+ * - Um contador de geração garante que pause(), resume() e triggerNow() nunca dupliquem timers.
+ */
+export function createChainedPollScheduler(
+  runFn: () => Promise<void>,
+  options: ChainedPollSchedulerOptions = {},
+): ChainedPollScheduler {
+  const intervalMs = Math.max(500, options.intervalMs ?? PAINEL_REFRESH_INTERVAL_MS);
+  const scheduleTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const cancelTimer = options.clearTimer ?? ((id) => clearTimeout(id));
+
+  let stopped = false;
+  let paused = false;
+  let inFlight = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let generation = 0;
+
+  function clearPendingTimer(): void {
+    if (timerId !== null) {
+      cancelTimer(timerId);
+      timerId = null;
+    }
+  }
+
+  function scheduleNext(gen: number): void {
+    if (stopped || paused || gen !== generation) return;
+    clearPendingTimer();
+    timerId = scheduleTimer(() => {
+      timerId = null;
+      void execute(runFn, gen);
+    }, intervalMs);
+  }
+
+  async function execute(fn: () => Promise<void>, gen: number): Promise<void> {
+    if (stopped || gen !== generation) return;
+    clearPendingTimer();
+    inFlight = true;
+    try {
+      await fn();
+    } catch (err: unknown) {
+      options.onError?.(err);
+    } finally {
+      inFlight = false;
+      if (!stopped && !paused && gen === generation) {
+        scheduleNext(gen);
+      }
+    }
+  }
+
+  return {
+    start(): void {
+      stopped = false;
+      paused = false;
+      generation += 1;
+      clearPendingTimer();
+      void execute(runFn, generation);
+    },
+    pause(): void {
+      paused = true;
+      generation += 1;
+      clearPendingTimer();
+    },
+    resume(): void {
+      if (stopped) return;
+      paused = false;
+      generation += 1;
+      clearPendingTimer();
+      void execute(runFn, generation);
+    },
+    async triggerNow(customRun?: () => Promise<void>): Promise<void> {
+      if (stopped) return;
+      generation += 1;
+      clearPendingTimer();
+      const gen = generation;
+      await execute(customRun ?? runFn, gen);
+    },
+    stop(): void {
+      stopped = true;
+      generation += 1;
+      clearPendingTimer();
+    },
+    isPaused(): boolean {
+      return paused;
+    },
+    isInFlight(): boolean {
+      return inFlight;
+    },
+  };
+}
 
 export type PainelColumnOption = 'auto' | 1 | 2 | 3 | 4 | 5 | 6;
 export type PainelPageSizeOption = 'all' | 24 | 48 | 96 | 144;
@@ -194,4 +316,74 @@ export function getVisiblePageNumbers(
   if (end < totalPages - 1) pages.push('ellipsis');
   pages.push(totalPages);
   return pages;
+}
+
+/**
+ * Agrupa e contabiliza TODOS os ativos cadastrados pelos Grupos de Ativos reais
+ * (independentemente de modo de monitoramento ou telemetria ativa).
+ * Grupos com 0 ativos são omitidos e ativos sem vínculo aparecem ao final como "Sem grupo".
+ */
+export function summarizeAssetsByGroup(
+  assets: Array<Pick<NetworkAsset, 'grupo_id' | 'grupo'>>,
+  groups?: Array<Pick<AssetGroup, 'id' | 'nome' | 'cor' | 'icone'>>,
+): MonitoringGroupCount[] {
+  const groupCatalog = new Map<number, Pick<AssetGroup, 'id' | 'nome' | 'cor' | 'icone'>>();
+  if (groups) {
+    for (const g of groups) {
+      groupCatalog.set(g.id, g);
+    }
+  }
+
+  const buckets = new Map<string, MonitoringGroupCount>();
+
+  for (const asset of assets) {
+    const rawGroupId =
+      typeof asset.grupo_id === 'number' && Number.isInteger(asset.grupo_id) && asset.grupo_id > 0
+        ? asset.grupo_id
+        : null;
+
+    if (rawGroupId === null) {
+      const existing = buckets.get('sem_grupo');
+      if (existing) {
+        existing.count += 1;
+      } else {
+        buckets.set('sem_grupo', {
+          grupo_id: null,
+          nome: 'Sem grupo',
+          cor: null,
+          icone: null,
+          count: 1,
+        });
+      }
+      continue;
+    }
+
+    const key = String(rawGroupId);
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.count += 1;
+      continue;
+    }
+
+    const fromAsset = asset.grupo;
+    const fromCatalog = groupCatalog.get(rawGroupId);
+    const nome = fromAsset?.nome?.trim() || fromCatalog?.nome?.trim() || `Grupo #${rawGroupId}`;
+    const cor = fromAsset?.cor ?? fromCatalog?.cor ?? null;
+    const icone = fromAsset?.icone ?? fromCatalog?.icone ?? null;
+
+    buckets.set(key, {
+      grupo_id: rawGroupId,
+      nome,
+      cor,
+      icone,
+      count: 1,
+    });
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => {
+    if (a.grupo_id === null && b.grupo_id !== null) return 1;
+    if (a.grupo_id !== null && b.grupo_id === null) return -1;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' });
+  });
 }

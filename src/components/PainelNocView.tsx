@@ -34,21 +34,26 @@ import type {
   UserRecord,
 } from '../types/models';
 import type { ThemeMode } from '../hooks/useTheme';
+import { api } from '../services/api';
 import { canManageAssets, roleLabel } from '../utils/validation';
 import {
+  createChainedPollScheduler,
   getPainelGridClass,
   getVisiblePageNumbers,
   loadPainelColumns,
   loadPainelDockPosition,
   loadPainelPageSize,
   loadPainelSortFaults,
+  PAINEL_REFRESH_INTERVAL_MS,
   savePainelColumns,
   savePainelDockPosition,
   savePainelPageSize,
   savePainelSortFaults,
   sortPainelAssets,
+  summarizeAssetsByGroup,
   VALID_PAINEL_COLUMNS,
   VALID_PAINEL_PAGE_SIZES,
+  type ChainedPollScheduler,
   type PainelColumnOption,
   type PainelDockPosition,
   type PainelKpiFilter,
@@ -69,10 +74,13 @@ interface PainelNocViewProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onLogout: () => void;
-  onRefresh: () => Promise<void>;
-  onReadOnlyRefresh: () => Promise<void>;
+  onSnapshotUpdated: (snapshot: MonitoringSnapshotResponse) => void;
+  onGroupsUpdated: (groups: AssetGroup[]) => void;
+  onSessionExpired: () => void;
   onToggleEngine: (running: boolean) => Promise<void>;
   onSelectAsset: (asset: NetworkAsset) => void;
+  onPausedChange?: (paused: boolean) => void;
+  onRefreshTick?: () => void;
 }
 
 function formatShortTime(iso: string | null): string {
@@ -94,10 +102,13 @@ export function PainelNocView({
   theme,
   onToggleTheme,
   onLogout,
-  onRefresh,
-  onReadOnlyRefresh,
+  onSnapshotUpdated,
+  onGroupsUpdated,
+  onSessionExpired,
   onToggleEngine,
   onSelectAsset,
+  onPausedChange,
+  onRefreshTick,
 }: PainelNocViewProps) {
   const isDark = theme === 'dark';
   const canOperate = canManageAssets(user.role);
@@ -115,6 +126,61 @@ export function PainelNocView({
   const [page, setPage] = useState(1);
   const [checkingAll, setCheckingAll] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [localPaused, setLocalPaused] = useState(false);
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+
+  const schedulerRef = useRef<ChainedPollScheduler | null>(null);
+  const onSnapshotUpdatedRef = useRef(onSnapshotUpdated);
+  onSnapshotUpdatedRef.current = onSnapshotUpdated;
+  const onGroupsUpdatedRef = useRef(onGroupsUpdated);
+  onGroupsUpdatedRef.current = onGroupsUpdated;
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
+  const onRefreshTickRef = useRef(onRefreshTick);
+  onRefreshTickRef.current = onRefreshTick;
+
+  const fetchLiveCycle = async (forceProbe: boolean): Promise<void> => {
+    const [freshSnapshot, freshGroups] = await Promise.all([
+      forceProbe && canOperate ? api.checkAllAssetsNow() : api.getMonitoringSnapshot(),
+      api.listGroups().catch((err) => {
+        console.error('[Painel NOC] Erro transitório ao atualizar grupos:', err);
+        return null;
+      }),
+    ]);
+
+    onSnapshotUpdatedRef.current(freshSnapshot);
+    if (freshGroups) {
+      onGroupsUpdatedRef.current(freshGroups.groups);
+    }
+    setLastSyncAt(freshSnapshot.serverTime ?? new Date().toISOString());
+    setRefreshSignal((n) => n + 1);
+    onRefreshTickRef.current?.();
+  };
+
+  useEffect(() => {
+    const scheduler = createChainedPollScheduler(
+      () => fetchLiveCycle(false),
+      {
+        intervalMs: PAINEL_REFRESH_INTERVAL_MS,
+        onError: (err) => {
+          console.error('[Painel NOC] Falha na atualização automática em tempo real:', err);
+          if (err instanceof Error && err.message.includes('Sessão')) {
+            onSessionExpiredRef.current();
+          }
+        },
+      },
+    );
+    schedulerRef.current = scheduler;
+    scheduler.start();
+
+    return () => {
+      scheduler.stop();
+      if (schedulerRef.current === scheduler) {
+        schedulerRef.current = null;
+      }
+    };
+  }, [user.id]);
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -151,9 +217,18 @@ export function PainelNocView({
     servidores: 0,
     switches: 0,
     perifericos: 0,
+    byGroup: [],
   };
+  const groupSummary = useMemo(
+    () =>
+      summary.byGroup && summary.byGroup.length > 0
+        ? summary.byGroup
+        : summarizeAssetsByGroup(allAssets, groups),
+    [summary.byGroup, allAssets, groups],
+  );
   const faultCount = summary.alerta + summary.offline;
   const engineRunning = snapshot?.engineRunning ?? true;
+  const isPaused = localPaused || !engineRunning;
 
   const filteredAssets = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -280,14 +355,38 @@ export function PainelNocView({
     ? 'p-2.5 sm:px-3 border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-row lg:flex-col justify-center gap-2 shrink-0 lg:w-44'
     : 'p-3 border-t border-slate-200 space-y-2 shrink-0';
 
+  async function handleTogglePause() {
+    const scheduler = schedulerRef.current;
+    if (!isPaused) {
+      scheduler?.pause();
+      setLocalPaused(true);
+      onPausedChange?.(true);
+      return;
+    }
+
+    setLocalPaused(false);
+    onPausedChange?.(false);
+    if (canOperate && !engineRunning) {
+      try {
+        await onToggleEngine(true);
+      } catch (err) {
+        console.error('[Painel NOC] Erro ao retomar motor de coleta no servidor:', err);
+      }
+    }
+    scheduler?.resume();
+  }
+
   async function handleRefreshAction() {
+    const scheduler = schedulerRef.current;
     setCheckingAll(true);
     try {
-      if (canOperate) {
-        await onRefresh();
+      if (scheduler) {
+        await scheduler.triggerNow(() => fetchLiveCycle(canOperate));
       } else {
-        await onReadOnlyRefresh();
+        await fetchLiveCycle(canOperate);
       }
+    } catch (err) {
+      console.error('[Painel NOC] Erro ao executar verificação imediata:', err);
     } finally {
       setCheckingAll(false);
     }
@@ -308,6 +407,12 @@ export function PainelNocView({
   function handleSelectKpiCard(target: PainelKpiFilter) {
     setActiveTab('live');
     setKpiFilter((prev) => (prev === target && target !== 'todos' ? 'todos' : target));
+  }
+
+  function handleSelectGroupFromCard(grupoId: number | null) {
+    const nextValue = grupoId === null ? 'sem_grupo' : String(grupoId);
+    setActiveTab('live');
+    setGroupFilter((prev) => (prev === nextValue ? 'todos' : nextValue));
   }
 
   const gridColsClass = getPainelGridClass(columns);
@@ -335,8 +440,15 @@ export function PainelNocView({
             <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
               Monitoramento em Tempo Real
             </h1>
-            {engineRunning ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+            {!isPaused ? (
+              <span
+                title={
+                  lastSyncAt
+                    ? `Atualização automática a cada 5s · Última sincronização: ${formatShortTime(lastSyncAt)}`
+                    : 'Atualização automática a cada 5s'
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700 whitespace-nowrap shrink-0"
+              >
                 <span className="relative flex h-2 w-2" aria-hidden="true">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
@@ -370,9 +482,16 @@ export function PainelNocView({
         >
           <div className={kpiGridClass}>
             {/* KPI 1: Ativos Monitorados */}
-            <button
-              type="button"
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => handleSelectKpiCard('todos')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSelectKpiCard('todos');
+                }
+              }}
               aria-pressed={kpiFilter === 'todos'}
               className={`w-full text-left rounded-xl border border-slate-200 border-l-4 border-l-sky-600 bg-white ${kpiCardPadding} transition-all cursor-pointer hover:border-slate-300 ${
                 kpiFilter === 'todos' ? 'ring-2 ring-sky-500/35 shadow-xs' : ''
@@ -382,10 +501,58 @@ export function PainelNocView({
               <p className={`${kpiNumberClass} text-slate-900`}>
                 {summary.total}
               </p>
-              <p className={kpiSubtitleClass}>
-                {summary.servidores} serv. · {summary.switches} sw. · {summary.perifericos} perif.
-              </p>
-            </button>
+              <div
+                className={`${
+                  isHorizontalDock ? 'mt-1 max-h-10 overflow-y-auto' : 'mt-2'
+                } flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 leading-snug`}
+              >
+                {groupSummary.length === 0 ? (
+                  <span>Nenhum ativo cadastrado</span>
+                ) : (
+                  groupSummary.map((item, idx) => {
+                    const filterKey = item.grupo_id === null ? 'sem_grupo' : String(item.grupo_id);
+                    const isSelected = groupFilter === filterKey;
+                    return (
+                      <React.Fragment key={filterKey}>
+                        {idx > 0 && (
+                          <span aria-hidden="true" className="text-slate-300 select-none">
+                            ·
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectGroupFromCard(item.grupo_id);
+                          }}
+                          title={
+                            isSelected
+                              ? `Remover filtro do grupo ${item.nome}`
+                              : `Filtrar grade por ${item.nome}`
+                          }
+                          aria-pressed={isSelected}
+                          className={`inline-flex items-center gap-1 rounded px-1 -mx-1 py-0.2 transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'text-sky-700 font-semibold bg-sky-50'
+                              : 'hover:text-sky-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {item.cor && (
+                            <span
+                              aria-hidden="true"
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: item.cor }}
+                            />
+                          )}
+                          <span className="tabular-nums font-medium">{item.count}</span>
+                          <span>{item.nome}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </div>
+            </div>
 
             {/* KPI 2: Operando Normalmente */}
             <button
@@ -616,25 +783,23 @@ export function PainelNocView({
 
               {/* Botões de Ação */}
               <div className="flex items-center gap-1.5 ml-auto shrink-0">
-                {canOperate && (
-                  <button
-                    type="button"
-                    onClick={() => void onToggleEngine(!engineRunning)}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    {engineRunning ? (
-                      <>
-                        <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Pausar Coleta</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Retomar Coleta</span>
-                      </>
-                    )}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePause()}
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {!isPaused ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Pausar Coleta</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Retomar Coleta</span>
+                    </>
+                  )}
+                </button>
 
                 <button
                   type="button"
@@ -721,7 +886,11 @@ export function PainelNocView({
 
             {/* Conteúdo da Aba Selecionada */}
             {activeTab === 'failures' ? (
-              <FailureLogsPanel assets={allAssets} groups={groups} />
+              <FailureLogsPanel
+                assets={allAssets}
+                groups={groups}
+                refreshSignal={refreshSignal}
+              />
             ) : loading && !snapshot ? (
               <div className={`grid ${gridColsClass} gap-2`}>
                 {Array.from({ length: 12 }).map((_, idx) => (
