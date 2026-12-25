@@ -1560,6 +1560,10 @@ app.put(
       from_email: String(body.from_email ?? ''),
       reject_unauthorized:
         body.reject_unauthorized === undefined ? true : Boolean(body.reject_unauthorized),
+      notificar_normalizacao:
+        body.notificar_normalizacao === undefined
+          ? current.notificar_normalizacao
+          : Boolean(body.notificar_normalizacao),
     };
 
     const err = validateSmtpPayload(payload, current.has_pass);
@@ -1625,6 +1629,10 @@ app.put(
       from_email: String(body.remetente_email ?? body.from_email ?? ''),
       reject_unauthorized:
         body.reject_unauthorized === undefined ? true : Boolean(body.reject_unauthorized),
+      notificar_normalizacao:
+        body.notificar_normalizacao === undefined
+          ? current.notificar_normalizacao
+          : Boolean(body.notificar_normalizacao),
     };
 
     const err = validateSmtpPayload(payload, current.has_pass);

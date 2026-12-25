@@ -2,6 +2,15 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.7] - 2026-12-25
+
+### Adicionado
+- **Registro de Retorno da Atividade, Downtime e E-mail SMTP de Normalização (`src/server/db.ts`, `src/server/monitorEngine.ts`, `src/server/emailService.ts`):**
+  - Migração não-destrutiva e idempotente **`2006`** adicionando `data_retorno`, `duracao_segundos` e `status_incidente` (`EM_ANDAMENTO` / `RESOLVIDO`) em `logs_falhas_ativos` (com sincronização de `fim_falha` e preservação integral do histórico) e `notificar_normalizacao` (padrão `1`) em `smtp_settings`.
+  - Fechamento automático de incidentes abertos (Ping `QUEDA`/`TIMEOUT`, `FALHA_SNMP` e `FALHA_CLIENTE`) ao retornar à operação normal, calculando `duracao_segundos` e disparando exatamente **1 e-mail HTML verde (`#10B981`) + texto** de forma assíncrona (`setImmediate`, não-bloqueante) para ativos em **`Tela + E-mail`** quando SMTP e notificação de normalização estiverem ativos.
+  - Atualização das tabelas **Logs e Banco** (`LogsView.tsx`) e **Histórico de Falhas e Interrupções** (`FailureLogsPanel.tsx`) com as colunas **`Retorno da Atividade`** (destaque verde ou badge **`Em andamento`**), **`Duração (Downtime)`** com contador decorrido ao vivo enquanto offline, e exportações **CSV e PDF** completas.
+  - Novo checkbox **`Notificar por e-mail quando o ativo retornar (Normalização)`** (marcado por padrão) em **Configurações do Sistema → Servidor SMTP** (`SystemSettingsView.tsx`) e novos testes unitários em `src/server/emailService.test.ts`.
+
 ## [1.1.9.6] - 2026-12-25
 
 ### Adicionado

@@ -110,6 +110,7 @@ export interface ResolvedSmtpConfig {
   remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
+  notificar_normalizacao: boolean;
   source: 'database' | 'env' | 'none';
   updated_at: string | null;
 }
@@ -140,6 +141,8 @@ export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
       remetente_nome: (stored.remetente_nome ?? '').trim() || 'Monitoramento de Rede',
       from_email: stored.from_email.trim() || stored.user.trim() || 'netpulse@local.lan',
       reject_unauthorized: Boolean(stored.reject_unauthorized),
+      notificar_normalizacao:
+        stored.notificar_normalizacao === undefined ? true : Boolean(stored.notificar_normalizacao),
       source: 'database',
       updated_at: stored.updated_at,
     };
@@ -166,6 +169,7 @@ export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
       remetente_nome: envFromName,
       from_email: envFrom,
       reject_unauthorized: true,
+      notificar_normalizacao: true,
       source: 'env',
       updated_at: null,
     };
@@ -182,6 +186,7 @@ export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
     remetente_nome: envFromName,
     from_email: envFrom,
     reject_unauthorized: true,
+    notificar_normalizacao: true,
     source: 'none',
     updated_at: null,
   };
@@ -189,6 +194,11 @@ export function resolveActiveSmtpConfig(): ResolvedSmtpConfig {
 
 export function isSmtpConfigured(): boolean {
   return isResolvedConfigReady(resolveActiveSmtpConfig());
+}
+
+export function isNormalizationEmailEnabled(): boolean {
+  const cfg = resolveActiveSmtpConfig();
+  return isResolvedConfigReady(cfg) && cfg.notificar_normalizacao;
 }
 
 export function getPublicSmtpSettings(): SmtpSettingsPublic {
@@ -204,6 +214,7 @@ export function getPublicSmtpSettings(): SmtpSettingsPublic {
     remetente_nome: cfg.remetente_nome,
     from_email: cfg.from_email,
     reject_unauthorized: cfg.reject_unauthorized,
+    notificar_normalizacao: cfg.notificar_normalizacao,
     source: cfg.source,
     configured: isResolvedConfigReady(cfg),
     updated_at: cfg.updated_at,
@@ -221,6 +232,7 @@ export function toSystemSmtpConfigResponse(pub: SmtpSettingsPublic): SystemSmtpC
     remetente_nome: pub.remetente_nome,
     remetente_email: pub.from_email,
     reject_unauthorized: pub.reject_unauthorized,
+    notificar_normalizacao: pub.notificar_normalizacao,
     configured: pub.configured,
     source: pub.source,
     updated_at: pub.updated_at,
@@ -284,6 +296,7 @@ function buildMaskedAuditSnapshot(cfg: {
   remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
+  notificar_normalizacao: boolean;
 }) {
   return {
     ativo: cfg.enabled,
@@ -295,6 +308,7 @@ function buildMaskedAuditSnapshot(cfg: {
     remetente_nome: cfg.remetente_nome,
     remetente_email: cfg.from_email,
     reject_unauthorized: cfg.reject_unauthorized,
+    notificar_normalizacao: cfg.notificar_normalizacao,
   };
 }
 
@@ -328,6 +342,10 @@ export function updateSmtpSettings(
     payload.reject_unauthorized !== undefined
       ? Boolean(payload.reject_unauthorized)
       : current.reject_unauthorized;
+  const notificarNormalizacao =
+    payload.notificar_normalizacao !== undefined
+      ? Boolean(payload.notificar_normalizacao)
+      : current.notificar_normalizacao;
 
   saveStoredSmtpSettings({
     enabled: Boolean(payload.enabled),
@@ -340,6 +358,7 @@ export function updateSmtpSettings(
     remetente_nome: remetenteNome,
     from_email: fromEmail,
     reject_unauthorized: rejectUnauthorized,
+    notificar_normalizacao: notificarNormalizacao,
   });
 
   const updated = getPublicSmtpSettings();
@@ -361,6 +380,7 @@ export function updateSmtpSettings(
           remetente_nome: current.remetente_nome,
           from_email: current.from_email,
           reject_unauthorized: current.reject_unauthorized,
+          notificar_normalizacao: current.notificar_normalizacao,
         })
       : null,
     dados_novos: buildMaskedAuditSnapshot({
@@ -373,6 +393,7 @@ export function updateSmtpSettings(
       remetente_nome: updated.remetente_nome,
       from_email: updated.from_email,
       reject_unauthorized: updated.reject_unauthorized,
+      notificar_normalizacao: updated.notificar_normalizacao,
     }),
   });
 
@@ -441,6 +462,129 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export function formatDateTimeBr(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function formatDowntimeHuman(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return '—';
+  }
+  const totalSec = Math.max(0, Math.round(seconds));
+  if (totalSec < 60) {
+    return `${totalSec}s`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  if (hours === 0) {
+    return `${mins}m ${pad2(secs)}s`;
+  }
+  return `${hours}h ${pad2(mins)}m ${pad2(secs)}s`;
+}
+
+export interface NormalizationEmailParams {
+  assetName: string;
+  ipAddress: string;
+  groupName?: string | null;
+  location?: string | null;
+  failureStartedAtIso: string;
+  returnedAtIso: string;
+  durationSec: number;
+  previousReason?: string | null;
+}
+
+export function buildNormalizationEmailTemplate(params: NormalizationEmailParams): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const assetName = params.assetName.trim() || 'Ativo';
+  const ipAddress = params.ipAddress.trim() || '—';
+  const groupLabel = (params.groupName ?? '').trim() || 'Sem grupo';
+  const locationLabel = (params.location ?? '').trim() || 'Não informada';
+  const groupSector = `${groupLabel} — ${locationLabel}`;
+  const startFormatted = formatDateTimeBr(params.failureStartedAtIso);
+  const returnFormatted = formatDateTimeBr(params.returnedAtIso);
+  const downtimeFormatted = formatDowntimeHuman(params.durationSec);
+  const previousReason =
+    (params.previousReason ?? '').trim() || 'Interrupção de conectividade / telemetria.';
+
+  const subject = `[NetPulse Local] NORMALIZADO: ${assetName} (${ipAddress}) voltou a operar`;
+
+  const text = [
+    'NetPulse Local — Notificação de Normalização de Ativo',
+    '',
+    'Status: Operando Normalmente (Recuperado)',
+    `Ativo: ${assetName}`,
+    `Endereço IP: ${ipAddress}`,
+    `Grupo / Setor: ${groupSector}`,
+    `Início da Falha: ${startFormatted}`,
+    `Retorno da Atividade: ${returnFormatted}`,
+    `Tempo Total Fora do Ar (Downtime): ${downtimeFormatted}`,
+    `Motivo da Falha Anterior: ${previousReason}`,
+    '',
+    'Mensagem automática enviada pelo NetPulse Local.',
+  ].join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+  <body style="margin:0;padding:24px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+    <div style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #d1fae5;border-radius:12px;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,0.06);">
+      <div style="background:#10B981;color:#ffffff;padding:18px 24px;">
+        <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;font-weight:700;opacity:0.95;">NetPulse Local · Recuperação de Ativo</div>
+        <div style="margin-top:6px;font-size:18px;font-weight:700;line-height:1.3;">NORMALIZADO: ${escapeHtml(assetName)} (${escapeHtml(ipAddress)})</div>
+      </div>
+      <div style="padding:22px 24px;">
+        <div style="display:inline-block;padding:6px 12px;border-radius:999px;background:#ecfdf5;border:1px solid #a7f3d0;color:#047857;font-size:12px;font-weight:700;margin-bottom:16px;">
+          Status: Operando Normalmente (Recuperado)
+        </div>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.5;">
+          <tr>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#64748b;font-weight:600;width:42%;">Ativo</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#0f172a;font-weight:700;">${escapeHtml(assetName)}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#64748b;font-weight:600;">Endereço IP</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#0f172a;font-family:Consolas,monospace;">${escapeHtml(ipAddress)}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#64748b;font-weight:600;">Grupo / Setor</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#0f172a;">${escapeHtml(groupSector)}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#64748b;font-weight:600;">Início da Falha</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#0f172a;font-family:Consolas,monospace;">${escapeHtml(startFormatted)}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#64748b;font-weight:600;">Retorno da Atividade</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#047857;font-weight:700;font-family:Consolas,monospace;">${escapeHtml(returnFormatted)}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#64748b;font-weight:600;">Tempo Total Fora do Ar (Downtime)</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;color:#0f172a;font-weight:700;font-family:Consolas,monospace;">${escapeHtml(downtimeFormatted)}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 12px;color:#64748b;font-weight:600;vertical-align:top;">Motivo da Falha Anterior</td>
+            <td style="padding:8px 12px;color:#334155;">${escapeHtml(previousReason)}</td>
+          </tr>
+        </table>
+      </div>
+      <div style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;">
+        Mensagem automática enviada pelo NetPulse Local.
+      </div>
+    </div>
+  </body>
+</html>`;
+
+  return { subject, text, html };
+}
+
 export function buildHtmlEmail(subject: string, textBody: string): string {
   const safeSubject = escapeHtml(subject);
   const safeBodyHtml = escapeHtml(textBody).replace(/\n/g, '<br />');
@@ -507,6 +651,10 @@ function mergeConfigWithOverride(
       override.reject_unauthorized !== undefined
         ? Boolean(override.reject_unauthorized)
         : current.reject_unauthorized,
+    notificar_normalizacao:
+      override.notificar_normalizacao !== undefined
+        ? Boolean(override.notificar_normalizacao)
+        : current.notificar_normalizacao,
     source: current.source,
     updated_at: current.updated_at,
   };
@@ -559,7 +707,7 @@ export async function verifySmtpConnection(
 
 async function sendViaTransporter(
   cfg: ResolvedSmtpConfig,
-  params: { recipient: string; subject: string; body: string },
+  params: { recipient: string; subject: string; body: string; html?: string },
 ): Promise<{ sent: boolean; error: string }> {
   if (!isResolvedConfigReady(cfg)) {
     return { sent: false, error: '' };
@@ -571,7 +719,7 @@ async function sendViaTransporter(
       to: params.recipient,
       subject: params.subject,
       text: params.body,
-      html: buildHtmlEmail(params.subject, params.body),
+      html: params.html ?? buildHtmlEmail(params.subject, params.body),
     });
     return { sent: true, error: '' };
   } catch (err) {
@@ -583,6 +731,7 @@ export async function dispatchEmailNotification(params: {
   recipient: string;
   subject: string;
   body: string;
+  html?: string;
   category: 'alerta_ativo' | 'recuperacao_senha';
 }): Promise<'enviado_smtp' | 'caixa_local'> {
   const cfg = resolveActiveSmtpConfig();

@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
+  FileText,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,9 +20,44 @@ import type {
   NetworkAsset,
 } from '../types/models';
 import { api } from '../services/api';
-import { formatDuration, monitoringModeLabel } from '../utils/validation';
+import { escapeCsvCell, formatDuration, monitoringModeLabel } from '../utils/validation';
 import { GroupBadge, GroupSelect } from './GroupIcon';
 import { PaginationBar } from './PaginationBar';
+
+function formatLogDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function getEffectiveDowntimeSeconds(
+  log: Pick<AssetFailureLog, 'inicio_falha' | 'data_retorno' | 'fim_falha' | 'duracao_segundos'>,
+  nowMs: number,
+): number | null {
+  const retorno = log.data_retorno ?? log.fim_falha;
+  if (retorno) {
+    if (log.duracao_segundos !== null && Number.isFinite(log.duracao_segundos)) {
+      return log.duracao_segundos;
+    }
+    const startMs = Date.parse(log.inicio_falha);
+    const endMs = Date.parse(retorno);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      return Math.max(1, Math.round((endMs - startMs) / 1000));
+    }
+    return null;
+  }
+  const startMs = Date.parse(log.inicio_falha);
+  if (!Number.isFinite(startMs)) return null;
+  return Math.max(0, Math.round((nowMs - startMs) / 1000));
+}
 
 interface FailureLogsPanelProps {
   assets?: NetworkAsset[];
@@ -62,7 +101,9 @@ export function FailureLogsPanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [fetchedAssets, setFetchedAssets] = useState<NetworkAsset[]>([]);
   const [fetchedGroups, setFetchedGroups] = useState<AssetGroup[]>([]);
@@ -154,6 +195,145 @@ export function FailureLogsPanel({
     void loadLogs(true);
   }, [refreshSignal, loadLogs]);
 
+  const hasOpenIncident = logs.some((l) => (l.data_retorno ?? l.fim_falha) === null);
+  useEffect(() => {
+    if (!hasOpenIncident) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasOpenIncident]);
+
+  async function fetchAllFilteredForExport(): Promise<AssetFailureLog[]> {
+    const res = await api.listFailureLogs({
+      ativoId,
+      grupoId,
+      tipoMonitoramento,
+      tipoEvento,
+      status: statusFilter,
+      startDate,
+      endDate,
+      search: search.trim(),
+      page: 1,
+      pageSize: 100,
+    });
+    return res.logs;
+  }
+
+  async function handleExportFailureCsv() {
+    setExporting('csv');
+    try {
+      const rowsData = await fetchAllFilteredForExport();
+      const exportNow = Date.now();
+      const headers = [
+        'ID',
+        'Ativo',
+        'IP',
+        'Grupo',
+        'Modo',
+        'Evento',
+        'Status',
+        'Início da Falha',
+        'Retorno da Atividade',
+        'Duração (Downtime)',
+        'Motivo / Detalhe',
+      ];
+      const csvRows = rowsData.map((log) => {
+        const retorno = log.data_retorno ?? log.fim_falha;
+        const isOpen = retorno === null;
+        const elapsed = getEffectiveDowntimeSeconds(log, exportNow);
+        const durationText = isOpen
+          ? elapsed !== null
+            ? `${formatDuration(elapsed)} (em andamento)`
+            : 'Em andamento'
+          : formatDuration(elapsed);
+        return [
+          log.id,
+          log.ativo_nome,
+          log.ativo_ip,
+          log.grupo?.nome ?? 'Sem grupo',
+          monitoringModeLabel(log.tipo_monitoramento),
+          FAILURE_EVENT_META[log.tipo_evento]?.label ?? log.tipo_evento,
+          isOpen ? 'Em andamento' : 'Resolvido',
+          formatLogDateTime(log.inicio_falha),
+          retorno ? formatLogDateTime(retorno) : 'Em andamento',
+          durationText,
+          log.mensagem_erro,
+        ];
+      });
+      const csv = [headers, ...csvRows]
+        .map((cols) => cols.map((c) => escapeCsvCell(c)).join(';'))
+        .join('\n');
+      const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `netpulse_falhas_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Erro ao exportar CSV de falhas.');
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  async function handleExportFailurePdf() {
+    setExporting('pdf');
+    try {
+      const rowsData = await fetchAllFilteredForExport();
+      const exportNow = Date.now();
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+      doc.setFontSize(13);
+      doc.text('NetPulse Local — Histórico de Falhas e Interrupções', 40, 38);
+      doc.setFontSize(9);
+      doc.setTextColor(100, 116, 139);
+      doc.text(`Gerado em: ${formatLogDateTime(new Date().toISOString())} · Registros: ${rowsData.length}`, 40, 54);
+
+      autoTable(doc, {
+        startY: 66,
+        head: [[
+          'Ativo / IP',
+          'Grupo',
+          'Evento',
+          'Início da Falha',
+          'Retorno da Atividade',
+          'Duração (Downtime)',
+          'Motivo / Detalhe',
+        ]],
+        body: rowsData.map((log) => {
+          const retorno = log.data_retorno ?? log.fim_falha;
+          const isOpen = retorno === null;
+          const elapsed = getEffectiveDowntimeSeconds(log, exportNow);
+          const durationText = isOpen
+            ? elapsed !== null
+              ? `${formatDuration(elapsed)} (ativo)`
+              : 'Em andamento'
+            : formatDuration(elapsed);
+          return [
+            `${log.ativo_nome}\n${log.ativo_ip}`,
+            log.grupo?.nome ?? 'Sem grupo',
+            FAILURE_EVENT_META[log.tipo_evento]?.label ?? log.tipo_evento,
+            formatLogDateTime(log.inicio_falha),
+            retorno ? formatLogDateTime(retorno) : 'Em andamento',
+            durationText,
+            log.mensagem_erro,
+          ];
+        }),
+        styles: { fontSize: 8, cellPadding: 5, valign: 'top' },
+        headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+      });
+
+      doc.save(`netpulse_falhas_${new Date().toISOString().slice(0, 10)}.pdf`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Erro ao exportar PDF de falhas.');
+    } finally {
+      setExporting(null);
+    }
+  }
+
   const hasActiveFilters =
     ativoId !== 'todos' ||
     grupoId !== 'todos' ||
@@ -189,7 +369,7 @@ export function FailureLogsPanel({
               Registro consolidado em banco (<span className="font-mono">logs_falhas_ativos</span>) sem duplicações por ciclo, com cálculo automático de duração na recuperação.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {hasActiveFilters && (
               <button
                 type="button"
@@ -202,7 +382,25 @@ export function FailureLogsPanel({
             )}
             <button
               type="button"
-              onClick={() => void loadLogs()}
+              disabled={exporting !== null || total === 0}
+              onClick={() => void handleExportFailureCsv()}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{exporting === 'csv' ? 'Exportando...' : 'CSV'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={exporting !== null || total === 0}
+              onClick={() => void handleExportFailurePdf()}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{exporting === 'pdf' ? 'Gerando PDF...' : 'PDF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadLogs(false)}
               className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -396,12 +594,12 @@ export function FailureLogsPanel({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Início / Fim</th>
-                  <th className="py-3 px-4">Ativo &amp; Grupo</th>
-                  <th className="py-3 px-4">Modo</th>
+                  <th className="py-3 px-4">Ativo / IP</th>
                   <th className="py-3 px-4">Evento</th>
-                  <th className="py-3 px-4">Duração</th>
-                  <th className="py-3 px-4">Detalhe Técnico</th>
+                  <th className="py-3 px-4">Início da Falha</th>
+                  <th className="py-3 px-4">Retorno da Atividade</th>
+                  <th className="py-3 px-4">Duração (Downtime)</th>
+                  <th className="py-3 px-4">Motivo / Detalhe</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -410,26 +608,19 @@ export function FailureLogsPanel({
                     label: log.tipo_evento,
                     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
                   };
-                  const isOpen = log.fim_falha === null;
+                  const retornoIso = log.data_retorno ?? log.fim_falha;
+                  const isOpen = retornoIso === null || log.status_incidente === 'EM_ANDAMENTO';
+                  const effectiveSeconds = getEffectiveDowntimeSeconds(log, nowMs);
                   return (
                     <tr key={log.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
-                        <div>{new Date(log.inicio_falha).toLocaleString('pt-BR')}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {log.fim_falha
-                            ? `Fim: ${new Date(log.fim_falha).toLocaleString('pt-BR')}`
-                            : 'Ainda em andamento'}
-                        </div>
-                      </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-slate-900">{log.ativo_nome}</span>
                           <GroupBadge group={log.grupo} size="xs" />
                         </div>
-                        <p className="text-xs font-mono text-slate-500 mt-0.5">{log.ativo_ip}</p>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {monitoringModeLabel(log.tipo_monitoramento)}
+                        <p className="text-xs font-mono text-slate-500 mt-0.5">
+                          {log.ativo_ip} · <span className="font-sans">{monitoringModeLabel(log.tipo_monitoramento)}</span>
+                        </p>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span
@@ -443,15 +634,30 @@ export function FailureLogsPanel({
                           <span>{meta.label}</span>
                         </span>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                        {formatLogDateTime(log.inicio_falha)}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
                         {isOpen ? (
-                          <span className="inline-flex items-center gap-1 text-red-600 font-semibold">
-                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border bg-red-50 text-red-700 border-red-200">
+                            <Clock className="w-3 h-3" aria-hidden="true" />
                             <span>Em andamento</span>
                           </span>
                         ) : (
-                          <span className="text-slate-700 font-medium">
-                            {formatDuration(log.duracao_segundos)}
+                          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                            <span>{formatLogDateTime(retornoIso)}</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs whitespace-nowrap tabular-nums">
+                        {isOpen ? (
+                          <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                            <span>{effectiveSeconds !== null ? formatDuration(effectiveSeconds) : 'Em andamento'}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-700 font-semibold">
+                            {formatDuration(effectiveSeconds)}
                           </span>
                         )}
                       </td>
@@ -472,6 +678,9 @@ export function FailureLogsPanel({
                 label: log.tipo_evento,
                 badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
               };
+              const retornoIso = log.data_retorno ?? log.fim_falha;
+              const isOpen = retornoIso === null || log.status_incidente === 'EM_ANDAMENTO';
+              const effectiveSeconds = getEffectiveDowntimeSeconds(log, nowMs);
               return (
                 <div key={log.id} className="p-4 space-y-2">
                   <div className="flex items-start justify-between gap-2">
@@ -492,12 +701,23 @@ export function FailureLogsPanel({
                       {meta.label}
                     </span>
                   </div>
-                  <p className="text-xs font-mono text-slate-600 tabular-nums">
-                    Início: {new Date(log.inicio_falha).toLocaleString('pt-BR')} ·{' '}
-                    {log.fim_falha
-                      ? `Duração: ${formatDuration(log.duracao_segundos)}`
-                      : 'Em andamento'}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums">
+                    <span className="text-slate-600">
+                      Início: {formatLogDateTime(log.inicio_falha)}
+                    </span>
+                    {isOpen ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-sans font-semibold border bg-red-50 text-red-700 border-red-200">
+                        Em andamento
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700 font-semibold">
+                        Retorno: {formatLogDateTime(retornoIso)}
+                      </span>
+                    )}
+                    <span className={isOpen ? 'text-amber-700 font-semibold' : 'text-slate-700 font-medium'}>
+                      Downtime: {effectiveSeconds !== null ? formatDuration(effectiveSeconds) : '—'}
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-700 leading-relaxed">{log.mensagem_erro}</p>
                 </div>
               );

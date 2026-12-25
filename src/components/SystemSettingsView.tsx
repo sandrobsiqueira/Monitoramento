@@ -96,6 +96,7 @@ export function SystemSettingsView({
   const [remetenteNome, setRemetenteNome] = useState('Monitoramento de Rede');
   const [remetenteEmail, setRemetenteEmail] = useState('');
   const [rejectUnauthorized, setRejectUnauthorized] = useState(true);
+  const [notificarNormalizacao, setNotificarNormalizacao] = useState(true);
   const [meta, setMeta] = useState<Pick<SystemSmtpConfigResponse, 'configured' | 'source' | 'updated_at'>>({
     configured: false,
     source: 'none',
@@ -133,6 +134,7 @@ export function SystemSettingsView({
       setRemetenteNome(cfg.remetente_nome || 'Monitoramento de Rede');
       setRemetenteEmail(cfg.remetente_email || '');
       setRejectUnauthorized(cfg.reject_unauthorized);
+      setNotificarNormalizacao(cfg.notificar_normalizacao ?? true);
       setMeta({
         configured: cfg.configured,
         source: cfg.source,
@@ -210,6 +212,7 @@ export function SystemSettingsView({
         remetente_nome: remetenteNome.trim() || 'Monitoramento de Rede',
         remetente_email: remetenteEmail.trim(),
         reject_unauthorized: rejectUnauthorized,
+        notificar_normalizacao: notificarNormalizacao,
       });
 
       setAtivo(res.ativo);
@@ -222,6 +225,7 @@ export function SystemSettingsView({
       setRemetenteNome(res.remetente_nome);
       setRemetenteEmail(res.remetente_email);
       setRejectUnauthorized(res.reject_unauthorized);
+      setNotificarNormalizacao(res.notificar_normalizacao ?? true);
       setMeta({
         configured: res.configured,
         source: res.source,
@@ -587,16 +591,35 @@ export function SystemSettingsView({
                   </div>
                 </div>
 
-                {/* Certificado TLS */}
-                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={rejectUnauthorized}
-                    onChange={(e) => setRejectUnauthorized(e.target.checked)}
-                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-600"
-                  />
-                  <span>Exigir certificado TLS/SSL válido (desmarque apenas para servidores internos autoassinados)</span>
-                </label>
+                {/* Opções de Notificação e Certificado TLS */}
+                <div className="space-y-2.5 pt-1">
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={notificarNormalizacao}
+                      onChange={(e) => setNotificarNormalizacao(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <span>
+                      <strong className="font-semibold text-slate-900">
+                        Notificar por e-mail quando o ativo retornar (Normalização)
+                      </strong>
+                      <span className="block text-[11px] text-slate-500 mt-0.5">
+                        Envia automaticamente 1 e-mail de recuperação com o tempo total fora do ar (downtime) para ativos configurados como Tela + E-mail.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rejectUnauthorized}
+                      onChange={(e) => setRejectUnauthorized(e.target.checked)}
+                      className="rounded border-slate-300 text-sky-600 focus:ring-sky-600"
+                    />
+                    <span>Exigir certificado TLS/SSL válido (desmarque apenas para servidores internos autoassinados)</span>
+                  </label>
+                </div>
 
                 <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
                   <p className="text-[11px] text-slate-500 inline-flex items-center gap-1.5">

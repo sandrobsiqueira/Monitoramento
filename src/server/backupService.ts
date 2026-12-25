@@ -363,7 +363,7 @@ function buildBackupPayloadFromDb(
   return {
     metadata: {
       app_name: 'NetPulse Local',
-      app_version: pkg.version || '1.1.9.6',
+      app_version: pkg.version || '1.1.9.7',
       schema_version: getLatestSchemaVersion(),
       format_version: BACKUP_FORMAT_VERSION,
       generated_at: new Date().toISOString(),
@@ -1040,8 +1040,8 @@ export function restoreSystemBackup(
       const insertLogStmt = db.prepare(
         `INSERT INTO logs_falhas_ativos (
            ativo_id, ativo_nome, ativo_ip, tipo_monitoramento, tipo_evento,
-           mensagem_erro, inicio_falha, fim_falha, duracao_segundos
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           mensagem_erro, inicio_falha, fim_falha, data_retorno, duracao_segundos, status_incidente
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
 
       for (const rawL of dados.logs_falhas) {
@@ -1063,6 +1063,9 @@ export function restoreSystemBackup(
           detalhes.logs_falhas.ignorados += 1;
           continue;
         }
+        const retornoIso =
+          (rawL as { data_retorno?: string | null }).data_retorno ?? rawL.fim_falha ?? null;
+        const statusIncidente = retornoIso ? 'RESOLVIDO' : 'EM_ANDAMENTO';
         insertLogStmt.run(
           net.id,
           nome,
@@ -1071,8 +1074,10 @@ export function restoreSystemBackup(
           rawL.tipo_evento || 'QUEDA',
           String(rawL.mensagem_erro ?? ''),
           rawL.inicio_falha,
-          rawL.fim_falha ?? null,
+          retornoIso,
+          retornoIso,
           rawL.duracao_segundos ?? null,
+          statusIncidente,
         );
         detalhes.logs_falhas.inseridos += 1;
       }

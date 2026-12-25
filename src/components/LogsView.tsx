@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Code2,
   Database,
   Download,
+  FileText,
   Mail,
   RefreshCw,
   RotateCcw,
@@ -99,6 +103,7 @@ export function LogsView({ userRole }: LogsViewProps) {
   const [eventFilter, setEventFilter] = useState<string>('todos');
   const [search, setSearch] = useState('');
   const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // SMTP form state
   const [smtpFormOpen, setSmtpFormOpen] = useState(false);
@@ -173,6 +178,44 @@ export function LogsView({ userRole }: LogsViewProps) {
         l.details.toLowerCase().includes(q),
     );
   }, [logs, search]);
+
+  const hasOpenIncidentLog = useMemo(
+    () =>
+      filteredLogs.some(
+        (l) =>
+          l.recovered_at === null &&
+          (l.event_type === 'ping_loss' || l.event_type === 'threshold_alert'),
+      ),
+    [filteredLogs],
+  );
+
+  useEffect(() => {
+    if (!hasOpenIncidentLog) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasOpenIncidentLog]);
+
+  function getIncidentElapsedSeconds(log: IncidentLog, refNowMs: number): number | null {
+    if (log.duration_sec !== null && Number.isFinite(log.duration_sec)) {
+      return log.duration_sec;
+    }
+    if (log.recovered_at) {
+      const start = Date.parse(log.lost_at);
+      const end = Date.parse(log.recovered_at);
+      if (Number.isFinite(start) && Number.isFinite(end)) {
+        return Math.max(1, Math.round((end - start) / 1000));
+      }
+      return null;
+    }
+    if (log.event_type === 'ping_loss' || log.event_type === 'threshold_alert') {
+      const start = Date.parse(log.lost_at);
+      if (Number.isFinite(start)) {
+        return Math.max(0, Math.round((refNowMs - start) / 1000));
+      }
+    }
+    return null;
+  }
 
   function buildCurrentSmtpPayload(): SmtpSettingsUpdatePayload {
     return {
@@ -279,32 +322,45 @@ export function LogsView({ userRole }: LogsViewProps) {
   }
 
   function handleExportCsv() {
+    const exportNow = Date.now();
     const headers = [
       'ID',
       'Ativo',
       'Tipo',
       'IP',
       'Evento',
-      'Data_Perda',
-      'Data_Recuperacao',
+      'Início da Falha',
+      'Retorno da Atividade',
+      'Duração (Downtime)',
       'Duracao_Segundos',
       'Canal_Alerta',
       'Email_Enviado',
-      'Log_Detalhes',
+      'Motivo / Detalhe',
     ];
-    const rows = filteredLogs.map((l) => [
-      l.id,
-      l.asset_name,
-      assetTypeLabel(l.asset_type),
-      l.ip_address,
-      EVENT_LABELS[l.event_type],
-      l.lost_at,
-      l.recovered_at ?? '',
-      l.duration_sec ?? '',
-      alertModeLabel(l.alert_channel),
-      l.email_sent ? 'Sim' : 'Não',
-      l.details,
-    ]);
+    const rows = filteredLogs.map((l) => {
+      const isOpen =
+        l.recovered_at === null &&
+        (l.event_type === 'ping_loss' || l.event_type === 'threshold_alert');
+      const sec = getIncidentElapsedSeconds(l, exportNow);
+      return [
+        l.id,
+        l.asset_name,
+        assetTypeLabel(l.asset_type),
+        l.ip_address,
+        EVENT_LABELS[l.event_type],
+        new Date(l.lost_at).toLocaleString('pt-BR'),
+        l.recovered_at
+          ? new Date(l.recovered_at).toLocaleString('pt-BR')
+          : isOpen
+            ? 'Em andamento'
+            : '—',
+        isOpen && sec !== null ? `${formatDuration(sec)} (em andamento)` : formatDuration(sec),
+        sec ?? '',
+        alertModeLabel(l.alert_channel),
+        l.email_sent ? 'Sim' : 'Não',
+        l.details,
+      ];
+    });
     const csv = [headers, ...rows]
       .map((cols) => cols.map((c) => escapeCsvCell(c)).join(';'))
       .join('\n');
@@ -315,7 +371,57 @@ export function LogsView({ userRole }: LogsViewProps) {
     a.download = `netpulse_logs_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    setExportMessage('Arquivo CSV de inatividade exportado com sucesso.');
+    setExportMessage('Arquivo CSV de inatividade (com retorno e duração) exportado com sucesso.');
+  }
+
+  function handleExportPdf() {
+    const exportNow = Date.now();
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+    doc.setFontSize(13);
+    doc.text('NetPulse Local — Relatório de Inatividade, Retorno e Downtime', 40, 38);
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Gerado em: ${new Date().toLocaleString('pt-BR')} · Registros: ${filteredLogs.length}`,
+      40,
+      54,
+    );
+
+    autoTable(doc, {
+      startY: 66,
+      head: [[
+        'Ativo / IP',
+        'Evento',
+        'Início da Falha',
+        'Retorno da Atividade',
+        'Duração (Downtime)',
+        'Motivo / Detalhe',
+      ]],
+      body: filteredLogs.map((l) => {
+        const isOpen =
+          l.recovered_at === null &&
+          (l.event_type === 'ping_loss' || l.event_type === 'threshold_alert');
+        const sec = getIncidentElapsedSeconds(l, exportNow);
+        return [
+          `${l.asset_name}\n${l.ip_address}`,
+          EVENT_LABELS[l.event_type],
+          new Date(l.lost_at).toLocaleString('pt-BR'),
+          l.recovered_at
+            ? new Date(l.recovered_at).toLocaleString('pt-BR')
+            : isOpen
+              ? 'Em andamento'
+              : '—',
+          isOpen && sec !== null ? `${formatDuration(sec)} (ativo)` : formatDuration(sec),
+          l.details,
+        ];
+      }),
+      styles: { fontSize: 8, cellPadding: 5, valign: 'top' },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+    });
+
+    doc.save(`netpulse_logs_${new Date().toISOString().slice(0, 10)}.pdf`);
+    setExportMessage('Relatório PDF de inatividade (com retorno e duração) gerado com sucesso.');
   }
 
   async function handleDownloadPythonAgent() {
@@ -406,6 +512,14 @@ export function LogsView({ userRole }: LogsViewProps) {
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Exportar CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Exportar PDF</span>
           </button>
           <button
             type="button"
@@ -503,79 +617,121 @@ export function LogsView({ userRole }: LogsViewProps) {
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                        <th className="py-3 px-4">Data / Hora da Perda</th>
-                        <th className="py-3 px-4">Ativo &amp; IP</th>
+                        <th className="py-3 px-4">Ativo / IP</th>
                         <th className="py-3 px-4">Evento</th>
-                        <th className="py-3 px-4">Duração</th>
-                        <th className="py-3 px-4">Alerta</th>
-                        <th className="py-3 px-4">Log de Informações (Banco Local)</th>
+                        <th className="py-3 px-4">Início da Falha</th>
+                        <th className="py-3 px-4">Retorno da Atividade</th>
+                        <th className="py-3 px-4">Duração (Downtime)</th>
+                        <th className="py-3 px-4">Motivo / Detalhe</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
-                      {filteredLogs.map((log) => (
-                        <tr key={log.id} className="hover:bg-slate-50/70 align-top">
-                          <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
-                            {new Date(log.lost_at).toLocaleString('pt-BR')}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <p className="font-semibold text-slate-900">{log.asset_name}</p>
-                            <p className="text-xs text-slate-500">
-                              {assetTypeLabel(log.asset_type)} ·{' '}
-                              <span className="font-mono">{log.ip_address}</span>
-                            </p>
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <span
-                              className={`text-xs font-semibold ${log.severity === 'critico'
-                                  ? 'text-red-600'
-                                  : log.severity === 'alerta'
-                                    ? 'text-amber-700'
-                                    : 'text-emerald-700'
-                                }`}
-                            >
-                              {EVENT_LABELS[log.event_type]}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
-                            {formatDuration(log.duration_sec)}
-                          </td>
-                          <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
-                            {alertModeLabel(log.alert_channel)}
-                            {log.email_sent ? ' · E-mail disparado' : ''}
-                          </td>
-                          <td className="py-3 px-4 text-xs text-slate-700 leading-relaxed max-w-md">
-                            {log.details}
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredLogs.map((log) => {
+                        const isOpen =
+                          log.recovered_at === null &&
+                          (log.event_type === 'ping_loss' || log.event_type === 'threshold_alert');
+                        const elapsedSec = getIncidentElapsedSeconds(log, nowMs);
+                        return (
+                          <tr key={log.id} className="hover:bg-slate-50/70 align-top">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <p className="font-semibold text-slate-900">{log.asset_name}</p>
+                              <p className="text-xs text-slate-500">
+                                {assetTypeLabel(log.asset_type)} ·{' '}
+                                <span className="font-mono">{log.ip_address}</span>
+                              </p>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                className={`text-xs font-semibold ${log.severity === 'critico'
+                                    ? 'text-red-600'
+                                    : log.severity === 'alerta'
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                              >
+                                {EVENT_LABELS[log.event_type]}
+                              </span>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {alertModeLabel(log.alert_channel)}
+                                {log.email_sent ? ' · E-mail' : ''}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                              {new Date(log.lost_at).toLocaleString('pt-BR')}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              {log.recovered_at ? (
+                                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                                  <span>{new Date(log.recovered_at).toLocaleString('pt-BR')}</span>
+                                </span>
+                              ) : isOpen ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border bg-red-50 text-red-700 border-red-200">
+                                  <Clock className="w-3 h-3" aria-hidden="true" />
+                                  <span>Em andamento</span>
+                                </span>
+                              ) : (
+                                <span className="text-xs text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs whitespace-nowrap tabular-nums">
+                              <span className={isOpen ? 'text-amber-700 font-semibold' : 'text-slate-700 font-semibold'}>
+                                {formatDuration(elapsedSec)}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-700 leading-relaxed max-w-md">
+                              {log.details}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
                 {/* Mobile & Tablet Stacked Log Cards */}
                 <div className="lg:hidden divide-y divide-slate-200">
-                  {filteredLogs.map((log) => (
-                    <div key={log.id} className="p-4 space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="font-semibold text-sm text-slate-900">{log.asset_name}</p>
-                        <span
-                          className={`text-xs font-semibold shrink-0 ${log.severity === 'critico'
-                              ? 'text-red-600'
-                              : log.severity === 'alerta'
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
-                            }`}
-                        >
-                          {EVENT_LABELS[log.event_type]}
-                        </span>
+                  {filteredLogs.map((log) => {
+                    const isOpen =
+                      log.recovered_at === null &&
+                      (log.event_type === 'ping_loss' || log.event_type === 'threshold_alert');
+                    const elapsedSec = getIncidentElapsedSeconds(log, nowMs);
+                    return (
+                      <div key={log.id} className="p-4 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="font-semibold text-sm text-slate-900">{log.asset_name}</p>
+                          <span
+                            className={`text-xs font-semibold shrink-0 ${log.severity === 'critico'
+                                ? 'text-red-600'
+                                : log.severity === 'alerta'
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                              }`}
+                          >
+                            {EVENT_LABELS[log.event_type]}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums">
+                          <span className="text-slate-500">
+                            Início: {new Date(log.lost_at).toLocaleString('pt-BR')} · {log.ip_address}
+                          </span>
+                          {log.recovered_at ? (
+                            <span className="text-emerald-700 font-semibold">
+                              Retorno: {new Date(log.recovered_at).toLocaleString('pt-BR')}
+                            </span>
+                          ) : isOpen ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-sans font-semibold border bg-red-50 text-red-700 border-red-200">
+                              Em andamento
+                            </span>
+                          ) : null}
+                          <span className={isOpen ? 'text-amber-700 font-semibold' : 'text-slate-700'}>
+                            Downtime: {formatDuration(elapsedSec)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 leading-relaxed">{log.details}</p>
                       </div>
-                      <p className="text-xs text-slate-500 font-mono tabular-nums">
-                        {new Date(log.lost_at).toLocaleString('pt-BR')} · {log.ip_address} ·{' '}
-                        {formatDuration(log.duration_sec)}
-                      </p>
-                      <p className="text-xs text-slate-700 leading-relaxed">{log.details}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}

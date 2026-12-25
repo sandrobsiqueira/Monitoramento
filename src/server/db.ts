@@ -306,6 +306,7 @@ export function initDatabase(): void {
   }
 
   applyMigration2005();
+  applyMigration2006();
 
   seedDefaultGroupsIfEmpty();
   seedInitialAssetsIfEmpty();
@@ -338,6 +339,61 @@ export function applyMigration2005(): void {
   db.prepare(
     `INSERT OR IGNORE INTO schema_migrations (version, description, applied_at)
      VALUES ('2005', 'Monitoramento de disco (Disk U/T), partições JSON e fonte de hardware (LibreHardwareMonitor/SNMP/psutil)', ?)`,
+  ).run(new Date().toISOString());
+}
+
+/**
+ * Migração 2006 (100% não-destrutiva e idempotente):
+ * Adiciona data_retorno, duracao_segundos e status_incidente em logs_falhas_ativos
+ * e a flag notificar_normalizacao (padrão 1) em smtp_settings sem alterar/apagar histórico.
+ */
+export function applyMigration2006(): void {
+  const failCols = db.prepare('PRAGMA table_info(logs_falhas_ativos)').all() as Array<{ name: string }>;
+  const failExisting = new Set(failCols.map((c) => c.name));
+
+  if (!failExisting.has('data_retorno')) {
+    db.exec('ALTER TABLE logs_falhas_ativos ADD COLUMN data_retorno TEXT');
+  }
+  if (!failExisting.has('duracao_segundos')) {
+    db.exec('ALTER TABLE logs_falhas_ativos ADD COLUMN duracao_segundos INTEGER');
+  }
+  if (!failExisting.has('status_incidente')) {
+    db.exec("ALTER TABLE logs_falhas_ativos ADD COLUMN status_incidente TEXT NOT NULL DEFAULT 'RESOLVIDO'");
+  }
+
+  // Sincroniza registros legados preservando todo o histórico existente
+  db.exec(`
+    UPDATE logs_falhas_ativos
+    SET data_retorno = fim_falha
+    WHERE data_retorno IS NULL AND fim_falha IS NOT NULL
+  `);
+  db.exec(`
+    UPDATE logs_falhas_ativos
+    SET fim_falha = data_retorno
+    WHERE fim_falha IS NULL AND data_retorno IS NOT NULL
+  `);
+  db.exec(`
+    UPDATE logs_falhas_ativos
+    SET status_incidente = CASE
+      WHEN COALESCE(data_retorno, fim_falha) IS NULL THEN 'EM_ANDAMENTO'
+      ELSE 'RESOLVIDO'
+    END
+    WHERE status_incidente IS NULL
+       OR status_incidente NOT IN ('EM_ANDAMENTO', 'RESOLVIDO')
+       OR (COALESCE(data_retorno, fim_falha) IS NULL AND status_incidente != 'EM_ANDAMENTO')
+       OR (COALESCE(data_retorno, fim_falha) IS NOT NULL AND status_incidente != 'RESOLVIDO')
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_falhas_retorno ON logs_falhas_ativos(data_retorno)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_falhas_status ON logs_falhas_ativos(status_incidente)');
+
+  const smtpCols = db.prepare('PRAGMA table_info(smtp_settings)').all() as Array<{ name: string }>;
+  if (!smtpCols.some((c) => c.name === 'notificar_normalizacao')) {
+    db.exec('ALTER TABLE smtp_settings ADD COLUMN notificar_normalizacao INTEGER NOT NULL DEFAULT 1');
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO schema_migrations (version, description, applied_at)
+     VALUES ('2006', 'Retorno da atividade (data_retorno/status_incidente) em logs_falhas_ativos e notificação SMTP de normalização', ?)`,
   ).run(new Date().toISOString());
 }
 
@@ -799,6 +855,7 @@ export interface RawSmtpSettingsRow {
   remetente_nome?: string;
   from_email: string;
   reject_unauthorized: number;
+  notificar_normalizacao?: number;
   updated_at: string;
 }
 
@@ -819,12 +876,13 @@ export function saveStoredSmtpSettings(params: {
   remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
+  notificar_normalizacao: boolean;
 }): RawSmtpSettingsRow {
   const nowIso = new Date().toISOString();
   db.prepare(
     `INSERT INTO smtp_settings (
-       id, enabled, host, port, secure, seguranca, user, pass, senha_criptografada, remetente_nome, from_email, reject_unauthorized, updated_at
-     ) VALUES (1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+       id, enabled, host, port, secure, seguranca, user, pass, senha_criptografada, remetente_nome, from_email, reject_unauthorized, notificar_normalizacao, updated_at
+     ) VALUES (1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        enabled = excluded.enabled,
        host = excluded.host,
@@ -837,6 +895,7 @@ export function saveStoredSmtpSettings(params: {
        remetente_nome = excluded.remetente_nome,
        from_email = excluded.from_email,
        reject_unauthorized = excluded.reject_unauthorized,
+       notificar_normalizacao = excluded.notificar_normalizacao,
        updated_at = excluded.updated_at`,
   ).run(
     params.enabled ? 1 : 0,
@@ -849,6 +908,7 @@ export function saveStoredSmtpSettings(params: {
     params.remetente_nome,
     params.from_email,
     params.reject_unauthorized ? 1 : 0,
+    params.notificar_normalizacao ? 1 : 0,
     nowIso,
   );
   return getStoredSmtpSettings()!;
@@ -969,7 +1029,9 @@ export interface RawAssetFailureLogRow {
   mensagem_erro: string;
   inicio_falha: string;
   fim_falha: string | null;
+  data_retorno?: string | null;
   duracao_segundos: number | null;
+  status_incidente?: string | null;
 }
 
 export function listAssetFailureLogs(params?: {
@@ -1021,9 +1083,9 @@ export function listAssetFailureLogs(params?: {
   }
 
   if (params?.status === 'abertas') {
-    conditions.push('f.fim_falha IS NULL');
+    conditions.push('COALESCE(f.data_retorno, f.fim_falha) IS NULL');
   } else if (params?.status === 'resolvidas') {
-    conditions.push('f.fim_falha IS NOT NULL');
+    conditions.push('COALESCE(f.data_retorno, f.fim_falha) IS NOT NULL');
   }
 
   if (params?.startDate && params.startDate.trim()) {
@@ -1079,28 +1141,39 @@ export function listAssetFailureLogs(params?: {
     )
     .all(...values, pageSize, offset) as RawAssetFailureLogRow[];
 
-  const logs: AssetFailureLog[] = rows.map((row) => ({
-    id: row.id,
-    ativo_id: row.ativo_id,
-    ativo_nome: row.ativo_nome || row.resolved_name || `Ativo #${row.ativo_id}`,
-    ativo_ip: row.ativo_ip || row.resolved_ip || '—',
-    grupo_id: row.grupo_id ?? null,
-    grupo:
-      row.grupo_id && row.grupo_nome
-        ? {
-            id: row.grupo_id,
-            nome: row.grupo_nome,
-            cor: row.grupo_cor || '#0284c7',
-            icone: row.grupo_icone || 'layers',
-          }
-        : null,
-    tipo_monitoramento: row.tipo_monitoramento,
-    tipo_evento: row.tipo_evento,
-    mensagem_erro: row.mensagem_erro,
-    inicio_falha: row.inicio_falha,
-    fim_falha: row.fim_falha ?? null,
-    duracao_segundos: row.duracao_segundos ?? null,
-  }));
+  const logs: AssetFailureLog[] = rows.map((row) => {
+    const resolvedReturn = row.data_retorno ?? row.fim_falha ?? null;
+    const statusIncidente =
+      row.status_incidente === 'EM_ANDAMENTO' || row.status_incidente === 'RESOLVIDO'
+        ? row.status_incidente
+        : resolvedReturn === null
+          ? 'EM_ANDAMENTO'
+          : 'RESOLVIDO';
+    return {
+      id: row.id,
+      ativo_id: row.ativo_id,
+      ativo_nome: row.ativo_nome || row.resolved_name || `Ativo #${row.ativo_id}`,
+      ativo_ip: row.ativo_ip || row.resolved_ip || '—',
+      grupo_id: row.grupo_id ?? null,
+      grupo:
+        row.grupo_id && row.grupo_nome
+          ? {
+              id: row.grupo_id,
+              nome: row.grupo_nome,
+              cor: row.grupo_cor || '#0284c7',
+              icone: row.grupo_icone || 'layers',
+            }
+          : null,
+      tipo_monitoramento: row.tipo_monitoramento,
+      tipo_evento: row.tipo_evento,
+      mensagem_erro: row.mensagem_erro,
+      inicio_falha: row.inicio_falha,
+      fim_falha: resolvedReturn,
+      data_retorno: resolvedReturn,
+      duracao_segundos: row.duracao_segundos ?? null,
+      status_incidente: statusIncidente,
+    };
+  });
 
   return { logs, total, page, pageSize, totalPages };
 }

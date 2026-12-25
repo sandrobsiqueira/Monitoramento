@@ -168,6 +168,8 @@ export interface SnmpTestResponse {
   error?: string;
 }
 
+export type IncidentLogStatus = 'EM_ANDAMENTO' | 'RESOLVIDO';
+
 export interface AssetFailureLog {
   id: number;
   ativo_id: number;
@@ -180,7 +182,9 @@ export interface AssetFailureLog {
   mensagem_erro: string;
   inicio_falha: string;
   fim_falha: string | null;
+  data_retorno: string | null;
   duracao_segundos: number | null;
+  status_incidente: IncidentLogStatus;
 }
 
 export interface AssetFailureLogListResponse {
@@ -244,6 +248,7 @@ export interface SmtpSettingsPublic {
   remetente_nome: string;
   from_email: string;
   reject_unauthorized: boolean;
+  notificar_normalizacao: boolean;
   source: 'database' | 'env' | 'none';
   configured: boolean;
   updated_at: string | null;
@@ -261,6 +266,7 @@ export interface SmtpSettingsUpdatePayload {
   remetente_nome?: string;
   from_email: string;
   reject_unauthorized: boolean;
+  notificar_normalizacao?: boolean;
 }
 
 export interface SystemSmtpConfigResponse {
@@ -273,6 +279,7 @@ export interface SystemSmtpConfigResponse {
   remetente_nome: string;
   remetente_email: string;
   reject_unauthorized: boolean;
+  notificar_normalizacao: boolean;
   configured: boolean;
   source: 'database' | 'env' | 'none';
   updated_at: string | null;
@@ -289,6 +296,7 @@ export interface SystemSmtpUpdatePayload {
   remetente_nome: string;
   remetente_email: string;
   reject_unauthorized?: boolean;
+  notificar_normalizacao?: boolean;
 }
 
 export interface SystemSmtpTestPayload extends Partial<SystemSmtpUpdatePayload> {

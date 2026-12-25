@@ -16,8 +16,11 @@ import {
 } from '../utils/validation';
 import { consolidateDiskMetrics } from './hardwareMonitor';
 import { db, mapAssetRow, type RawAssetRow } from './db';
+import { recordAuditLog } from './auditService';
 import {
+  buildNormalizationEmailTemplate,
   dispatchEmailNotification,
+  isNormalizationEmailEnabled,
   isSmtpConfigured,
 } from './emailService';
 import {
@@ -130,6 +133,15 @@ export function isAssetSimulatedFault(assetId: number): boolean {
   return state.forcedOfflineIds.has(assetId);
 }
 
+export interface ClosedFailureIncident {
+  id: number;
+  tipo_evento: FailureEventType;
+  mensagem_erro: string;
+  inicio_falha: string;
+  data_retorno: string;
+  duracao_segundos: number;
+}
+
 function openAssetFailureLog(params: {
   assetId: number;
   assetName: string;
@@ -139,24 +151,33 @@ function openAssetFailureLog(params: {
   errorMessage: string;
   nowIso: string;
 }): void {
-  const existingOpen = db
-    .prepare(
-      `SELECT id FROM logs_falhas_ativos
-       WHERE ativo_id = ? AND tipo_evento = ? AND fim_falha IS NULL
-       ORDER BY id DESC LIMIT 1`,
-    )
-    .get(params.assetId, params.eventType) as { id: number } | undefined;
+  const isConnectivity = params.eventType === 'QUEDA' || params.eventType === 'TIMEOUT';
+  const existingOpen = isConnectivity
+    ? (db
+        .prepare(
+          `SELECT id FROM logs_falhas_ativos
+           WHERE ativo_id = ? AND tipo_evento IN ('QUEDA', 'TIMEOUT') AND COALESCE(data_retorno, fim_falha) IS NULL
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(params.assetId) as { id: number } | undefined)
+    : (db
+        .prepare(
+          `SELECT id FROM logs_falhas_ativos
+           WHERE ativo_id = ? AND tipo_evento = ? AND COALESCE(data_retorno, fim_falha) IS NULL
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(params.assetId, params.eventType) as { id: number } | undefined);
 
   if (existingOpen) {
-    // Evita duplicar linhas a cada ciclo de coleta enquanto a mesma falha persistir
+    // Evita duplicar linhas a cada ciclo de coleta enquanto o mesmo incidente persistir
     return;
   }
 
   db.prepare(
     `INSERT INTO logs_falhas_ativos (
        ativo_id, ativo_nome, ativo_ip, tipo_monitoramento, tipo_evento,
-       mensagem_erro, inicio_falha, fim_falha, duracao_segundos
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+       mensagem_erro, inicio_falha, fim_falha, data_retorno, duracao_segundos, status_incidente
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 'EM_ANDAMENTO')`,
   ).run(
     params.assetId,
     params.assetName,
@@ -172,32 +193,127 @@ function closeAssetFailureLogs(
   assetId: number,
   eventTypes: Array<Exclude<FailureEventType, 'RECUPERACAO'>>,
   nowIso: string,
-): void {
-  if (eventTypes.length === 0) return;
+): ClosedFailureIncident[] {
+  if (eventTypes.length === 0) return [];
   const placeholders = eventTypes.map(() => '?').join(', ');
   const openRows = db
     .prepare(
-      `SELECT id, inicio_falha FROM logs_falhas_ativos
-       WHERE ativo_id = ? AND tipo_evento IN (${placeholders}) AND fim_falha IS NULL`,
+      `SELECT id, tipo_evento, mensagem_erro, inicio_falha FROM logs_falhas_ativos
+       WHERE ativo_id = ? AND tipo_evento IN (${placeholders}) AND COALESCE(data_retorno, fim_falha) IS NULL
+       ORDER BY id DESC`,
     )
-    .all(assetId, ...eventTypes) as Array<{ id: number; inicio_falha: string }>;
+    .all(assetId, ...eventTypes) as Array<{
+    id: number;
+    tipo_evento: FailureEventType;
+    mensagem_erro: string;
+    inicio_falha: string;
+  }>;
 
-  if (openRows.length === 0) return;
+  if (openRows.length === 0) return [];
 
   const nowMs = Date.parse(nowIso);
   const updateStmt = db.prepare(
     `UPDATE logs_falhas_ativos
-     SET fim_falha = ?, duracao_segundos = ?
+     SET fim_falha = ?, data_retorno = ?, duracao_segundos = ?, status_incidente = 'RESOLVIDO'
      WHERE id = ?`,
   );
 
+  const closed: ClosedFailureIncident[] = [];
   for (const row of openRows) {
     const startMs = Date.parse(row.inicio_falha);
     const durationSec = Number.isFinite(startMs)
       ? Math.max(1, Math.round((nowMs - startMs) / 1000))
       : 1;
-    updateStmt.run(nowIso, durationSec, row.id);
+    updateStmt.run(nowIso, nowIso, durationSec, row.id);
+    closed.push({
+      id: row.id,
+      tipo_evento: row.tipo_evento,
+      mensagem_erro: row.mensagem_erro,
+      inicio_falha: row.inicio_falha,
+      data_retorno: nowIso,
+      duracao_segundos: durationSec,
+    });
   }
+  return closed;
+}
+
+function scheduleNormalizationEmail(
+  asset: NetworkAsset,
+  incident: Pick<
+    ClosedFailureIncident,
+    'inicio_falha' | 'data_retorno' | 'duracao_segundos' | 'mensagem_erro'
+  >,
+): boolean {
+  const wantsEmail =
+    (asset.alert_mode === 'ambos' || asset.alert_mode === 'email') &&
+    Boolean(asset.alert_email?.trim());
+  if (!wantsEmail) return false;
+  if (!isNormalizationEmailEnabled()) return false;
+
+  const template = buildNormalizationEmailTemplate({
+    assetName: asset.name,
+    ipAddress: asset.ip_address,
+    groupName: asset.grupo?.nome ?? null,
+    location: asset.location,
+    failureStartedAtIso: incident.inicio_falha,
+    returnedAtIso: incident.data_retorno,
+    durationSec: incident.duracao_segundos,
+    previousReason: incident.mensagem_erro,
+  });
+
+  // Envio assíncrono não-bloqueante para nunca travar o loop de monitoramento nem o /painel
+  setImmediate(() => {
+    dispatchEmailNotification({
+      recipient: asset.alert_email.trim(),
+      subject: template.subject,
+      body: template.text,
+      html: template.html,
+      category: 'alerta_ativo',
+    })
+      .then((deliveryStatus) => {
+        if (deliveryStatus !== 'enviado_smtp') {
+          console.error(
+            `[monitorEngine] Falha ao enviar e-mail SMTP de normalização para ${asset.name} (${asset.ip_address}); salvo na caixa local.`,
+          );
+          recordAuditLog({
+            entidade: 'NotificacaoSMTP',
+            entidade_id: asset.id,
+            acao: 'CREATE',
+            dados_novos: {
+              evento: 'NORMALIZACAO',
+              ativo: asset.name,
+              ip: asset.ip_address,
+              destinatario: asset.alert_email.trim(),
+              status_entrega: deliveryStatus,
+            },
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        console.error(
+          `[monitorEngine] Erro inesperado no envio SMTP de normalização para ${asset.name} (${asset.ip_address}):`,
+          err,
+        );
+        try {
+          recordAuditLog({
+            entidade: 'NotificacaoSMTP',
+            entidade_id: asset.id,
+            acao: 'CREATE',
+            dados_novos: {
+              evento: 'NORMALIZACAO',
+              ativo: asset.name,
+              ip: asset.ip_address,
+              destinatario: asset.alert_email.trim(),
+              erro: err instanceof Error ? err.message : String(err),
+            },
+          });
+        } catch {
+          // ignora erro secundário de auditoria
+        }
+      });
+  });
+
+  return true;
 }
 
 export function enrichAssetWithRuntime(asset: NetworkAsset): NetworkAsset {
@@ -277,7 +393,15 @@ async function sampleAsset(
 
     // Re-check that asset still exists in case it was deleted while ping was in flight
     const freshRow = db
-      .prepare('SELECT * FROM network_assets WHERE id = ?')
+      .prepare(
+        `SELECT na.*,
+                g.nome AS grupo_nome,
+                g.cor AS grupo_cor,
+                g.icone AS grupo_icone
+         FROM network_assets na
+         LEFT JOIN grupos_ativos g ON g.id = na.grupo_id
+         WHERE na.id = ?`,
+      )
       .get(asset.id) as RawAssetRow | undefined;
     if (!freshRow) {
       return enrichAssetWithRuntime(asset);
@@ -424,8 +548,9 @@ async function sampleAsset(
     const previousStatus = freshAsset.status;
     const isInitialCheck = freshAsset.last_checked_at === null || Boolean(options.suppressAlerts);
     let downtimeStartedAt = freshAsset.downtime_started_at;
+    let normalizationEmailDispatched = false;
 
-    // Registro estruturado e deduplicado em logs_falhas_ativos
+    // Registro estruturado e deduplicado em logs_falhas_ativos (abertura, fechamento, downtime e SMTP de normalização)
     if (!isInitialCheck) {
       if (evaluation.status === 'offline') {
         const errText = probeError ?? evaluation.alertReason ?? 'Perda total de resposta ICMP.';
@@ -440,7 +565,13 @@ async function sampleAsset(
           nowIso,
         });
       } else {
-        closeAssetFailureLogs(freshAsset.id, ['QUEDA', 'TIMEOUT'], nowIso);
+        const closedConnectivity = closeAssetFailureLogs(freshAsset.id, ['QUEDA', 'TIMEOUT'], nowIso);
+        if (closedConnectivity.length > 0) {
+          normalizationEmailDispatched = scheduleNormalizationEmail(
+            freshAsset,
+            closedConnectivity[0],
+          );
+        }
 
         if (mode === 'SNMP_PING') {
           if (snmpFailedThisCycle) {
@@ -454,7 +585,10 @@ async function sampleAsset(
               nowIso,
             });
           } else {
-            closeAssetFailureLogs(freshAsset.id, ['FALHA_SNMP'], nowIso);
+            const closedSnmp = closeAssetFailureLogs(freshAsset.id, ['FALHA_SNMP'], nowIso);
+            if (closedSnmp.length > 0 && !normalizationEmailDispatched) {
+              normalizationEmailDispatched = scheduleNormalizationEmail(freshAsset, closedSnmp[0]);
+            }
           }
         } else if (mode === 'CLIENTE_PING') {
           if (clientFailedThisCycle) {
@@ -468,7 +602,13 @@ async function sampleAsset(
               nowIso,
             });
           } else {
-            closeAssetFailureLogs(freshAsset.id, ['FALHA_CLIENTE'], nowIso);
+            const closedClient = closeAssetFailureLogs(freshAsset.id, ['FALHA_CLIENTE'], nowIso);
+            if (closedClient.length > 0 && !normalizationEmailDispatched) {
+              normalizationEmailDispatched = scheduleNormalizationEmail(
+                freshAsset,
+                closedClient[0],
+              );
+            }
           }
         }
       }
@@ -538,7 +678,17 @@ async function sampleAsset(
       if (!isInitialCheck) {
         const startedMs = downtimeStartedAt ? Date.parse(downtimeStartedAt) : Date.now();
         const durationSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-        const openLogId = state.openIncidentByAsset.get(freshAsset.id);
+        const openLogId =
+          state.openIncidentByAsset.get(freshAsset.id) ??
+          (
+            db
+              .prepare(
+                `SELECT id FROM incident_logs
+                 WHERE asset_id = ? AND event_type = 'ping_loss' AND recovered_at IS NULL
+                 ORDER BY id DESC LIMIT 1`,
+              )
+              .get(freshAsset.id) as { id: number } | undefined
+          )?.id;
 
         if (openLogId) {
           db.prepare(
@@ -549,9 +699,15 @@ async function sampleAsset(
           state.openIncidentByAsset.delete(freshAsset.id);
         }
 
-        const shouldSendRecoveryEmail =
-          (freshAsset.alert_mode === 'email' || freshAsset.alert_mode === 'ambos') &&
-          Boolean(freshAsset.alert_email);
+        // Fallback caso o ativo já estivesse offline antes de existir linha aberta em logs_falhas_ativos
+        if (!normalizationEmailDispatched) {
+          normalizationEmailDispatched = scheduleNormalizationEmail(freshAsset, {
+            inicio_falha: downtimeStartedAt ?? nowIso,
+            data_retorno: nowIso,
+            duracao_segundos: durationSec,
+            mensagem_erro: 'Perda de conectividade ICMP.',
+          });
+        }
 
         db.prepare(
           `INSERT INTO incident_logs (
@@ -567,18 +723,9 @@ async function sampleAsset(
           nowIso,
           durationSec,
           freshAsset.alert_mode,
-          shouldSendRecoveryEmail ? 1 : 0,
+          normalizationEmailDispatched ? 1 : 0,
           `Conectividade restabelecida para ${freshAsset.name} (${freshAsset.ip_address}). Ping atual: ${nextPing?.toFixed(1) ?? '-'} ms. Inatividade total: ${durationSec}s.`,
         );
-
-        if (shouldSendRecoveryEmail) {
-          await dispatchEmailNotification({
-            recipient: freshAsset.alert_email,
-            subject: `[NetPulse RECUPERADO] Conectividade Restabelecida — ${freshAsset.name} (${freshAsset.ip_address})`,
-            body: `Notificação de recuperação NetPulse Local\n\nAtivo: ${freshAsset.name}\nTipo: ${freshAsset.asset_type}\nIP/Host: ${freshAsset.ip_address}\nLocalização: ${freshAsset.location}\nData/Hora da Recuperação: ${new Date(nowIso).toLocaleString('pt-BR')}\nPing Atual: ${nextPing?.toFixed(1) ?? '-'} ms\nTempo Total de Inatividade: ${durationSec}s`,
-            category: 'alerta_ativo',
-          });
-        }
       }
 
       downtimeStartedAt = null;

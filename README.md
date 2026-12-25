@@ -1,16 +1,33 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.6`  
+**Versão Atual:** `v1.1.9.7`  
 **Autor:** Sandro B. Siqueira
 
-O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas por e-mail (SMTP), **Backup e Restauração portáteis com integridade SHA-256**, auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
+O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas e **notificações SMTP de normalização com downtime**, **Backup e Restauração portáteis com integridade SHA-256**, auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.6.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.6.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **seleção de placa de rede/IP local**, **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.7.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Retorno da Atividade + Downtime + SMTP de Normalização**, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.7.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **seleção de placa de rede/IP local**, **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
 
 ---
 
-## Novidades da Versão `1.1.9.6`
+## Novidades da Versão `1.1.9.7`
+
+### Retorno da Atividade, Downtime Automático & E-mail SMTP de Normalização
+- **Migração Não-Destrutiva `2006` (`src/server/db.ts`, `src/server/backupService.ts`):**
+  - Adiciona de forma idempotente as colunas `data_retorno`, `duracao_segundos` e `status_incidente` (`EM_ANDAMENTO` / `RESOLVIDO`) em `logs_falhas_ativos` (mantendo `fim_falha` sincronizado e todo o histórico preservado) e `notificar_normalizacao` (padrão `1`) em `smtp_settings`.
+- **Coletor & Disparo SMTP Assíncrono (`src/server/monitorEngine.ts`, `src/server/emailService.ts`):**
+  - Deduplica incidentes abertos na queda (`QUEDA`/`TIMEOUT`, `FALHA_SNMP`, `FALHA_CLIENTE`) e, ao normalizar, fecha o incidente gravando `data_retorno`, `duracao_segundos` e `status_incidente = 'RESOLVIDO'`.
+  - Dispara exatamente **1 e-mail HTML verde (`#10B981`) + texto** de forma assíncrona (`setImmediate`, sem travar o coletor nem `/painel`) apenas ao fechar um incidente aberto, respeitando SMTP ativo, opção de normalização habilitada e ativo em **`Tela + E-mail`**:
+    - Assunto: `[NetPulse Local] NORMALIZADO: {Nome do Ativo} ({IP}) voltou a operar`
+    - Corpo completo com Status, Ativo, IP, Grupo / Setor, Início da Falha, Retorno da Atividade, Tempo Total Fora do Ar (Downtime) e Motivo da Falha Anterior.
+- **Telas Logs e Banco, Histórico de Falhas, Exportações CSV/PDF & Aba SMTP (`FailureLogsPanel.tsx`, `LogsView.tsx`, `SystemSettingsView.tsx`):**
+  - Colunas atualizadas com **`Retorno da Atividade`** (data/hora em verde ou badge **`Em andamento`**) e **`Duração (Downtime)`** com contador decorrido ao vivo enquanto offline.
+  - Exportações **CSV e PDF** em **Histórico de Falhas** e **Logs e Banco** já incluindo `Retorno da Atividade` e `Duração (Downtime)`.
+  - Nova opção **`Notificar por e-mail quando o ativo retornar (Normalização)`** marcada por padrão em **Configurações do Sistema → Servidor SMTP**.
+
+---
+
+## Resumo da Versão `1.1.9.6`
 
 ### 1. Auto-Refresh Resiliente & Anti-Cache no Painel NOC (`/painel`)
 - **Ciclo `setTimeout` Encadeado (5s) sem Timers Duplicados (`src/utils/painelNoc.ts`, `src/components/PainelNocView.tsx`, `src/App.tsx`):**
@@ -241,21 +258,21 @@ npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.te
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.6`)
+## Como Gerar os Instaladores Windows (`1.1.9.7`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.6.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.7.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.6.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.7.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.6.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.6.exe`
+- `release/NetPulse-Local-Setup-1.1.9.7.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.7.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 
