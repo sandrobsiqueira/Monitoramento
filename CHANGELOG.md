@@ -2,6 +2,12 @@
 
 Todas as alterações relevantes deste projeto serão documentadas neste arquivo seguindo o padrão [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [1.1.9.8] - 2026-12-26
+
+### Melhorado
+- **Painel de Configuração do Cliente Simplificado para VLAN (`src/components/SystemMonitorShell.tsx`):**
+  - Removido o campo não utilizado **Token / Chave de Telemetria** da interface **Configuração de Servidor (Local)** do **System Monitor (Cliente)**, reorganizando o formulário em 2 linhas limpas com `Protocolo`, `IP / Hostname`, `Porta` (`3000`), `Intervalo`, **Placa de Rede / IP para Monitoramento (`Detectar`)**, `ID do Ativo` e `Envio contínuo ativo`, preservando compatibilidade total no backend.
+
 ## [1.1.9.7] - 2026-12-25
 
 ### Adicionado

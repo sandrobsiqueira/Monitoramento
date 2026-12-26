@@ -1,16 +1,24 @@
 # NetPulse Local — Monitoramento de Ativos de Rede, Inventário & System Monitor
 
-**Versão Atual:** `v1.1.9.7`  
+**Versão Atual:** `v1.1.9.8`  
 **Autor:** Sandro B. Siqueira
 
 O **NetPulse Local** é uma plataforma completa, independente e de baixa latência para monitoramento de ativos de rede em tempo real, painel NOC (Wallboard) de alta densidade com barra de indicadores reposicionável, descoberta ARP ultrarrápida com streaming ao vivo e cadastro em lote, inventário com grupos/ícones, telemetria SNMP multi-fabricante, alertas e **notificações SMTP de normalização com downtime**, **Backup e Restauração portáteis com integridade SHA-256**, auditoria imutável e monitoramento profundo de hardware via **LibreHardwareMonitor** — distribuído em dois aplicativos Windows auto-contidos:
 
-1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.7.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Retorno da Atividade + Downtime + SMTP de Normalização**, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
-2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.7.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **seleção de placa de rede/IP local**, **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse.
+1. **NetPulse Local — Servidor (`NetPulse-Local-Setup-1.1.9.8.exe`, porta `3000`)**: painel administrativo completo com autenticação, monitoramento multi-ativos, **Painel NOC (`/painel`)**, descoberta ARP nativa `SendARP` com SSE e **Cadastro em Lote**, inventário, grupos, **Retorno da Atividade + Downtime + SMTP de Normalização**, **Backup/Restauração portátil**, logs de falhas, auditoria e dashboard **Hardware da Máquina**.
+2. **System Monitor — Agente Cliente (`NetPulse-Local-Agent-Setup-1.1.9.8.exe`, porta `3010`)**: aplicativo cliente otimizado para Full HD (`1920×1080`) sem tela de login, com **painel de servidor simplificado para VLAN** e **seleção de placa de rede/IP local**, **LibreHardwareMonitor embutido em modo silencioso** e envio contínuo de telemetria para o servidor NetPulse (porta `3000`).
 
 ---
 
-## Novidades da Versão `1.1.9.7`
+## Novidades da Versão `1.1.9.8`
+
+### Painel de Configuração do Cliente Simplificado para VLAN (`SystemMonitorShell.tsx`)
+- **Interface mais limpa no System Monitor (Cliente):** removido o campo opcional **Token / Chave de Telemetria** da tela **Configuração de Servidor (Local)**, organizando o formulário em 2 linhas objetivas (`Protocolo`, `IP / Hostname do Servidor NetPulse`, `Porta`, `Intervalo de Envio`, `Placa de Rede / IP para Monitoramento` com botão `Detectar`, `ID do Ativo` e `Envio contínuo ativo`).
+- **Zero Regressão:** suporte de backend a `TELEMETRY_API_KEY` via `.env` e todas as funcionalidades da `v1.1.9.7` permanecem intactas.
+
+---
+
+## Resumo da Versão `1.1.9.7`
 
 ### Retorno da Atividade, Downtime Automático & E-mail SMTP de Normalização
 - **Migração Não-Destrutiva `2006` (`src/server/db.ts`, `src/server/backupService.ts`):**
@@ -258,21 +266,21 @@ npx.cmd tsx --test src/utils/validation.test.ts src/utils/telemetryVisibility.te
 
 ---
 
-## Como Gerar os Instaladores Windows (`1.1.9.7`)
+## Como Gerar os Instaladores Windows (`1.1.9.8`)
 
-### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.7.exe`)
+### Instalador do Servidor / Desktop (`NetPulse-Local-Setup-1.1.9.8.exe`)
 ```powershell
 npm.cmd run desktop:build
 ```
 
-### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.7.exe` + LibreHardwareMonitor embutido)
+### Instalador do Cliente System Monitor (`NetPulse-Local-Agent-Setup-1.1.9.8.exe` + LibreHardwareMonitor embutido)
 ```powershell
 npm.cmd run agent:build
 ```
 
 Os artefatos são gerados em `release/`:
-- `release/NetPulse-Local-Setup-1.1.9.7.exe`
-- `release/NetPulse-Local-Agent-Setup-1.1.9.7.exe`
+- `release/NetPulse-Local-Setup-1.1.9.8.exe`
+- `release/NetPulse-Local-Agent-Setup-1.1.9.8.exe`
 - `release/NetPulse-Local-Portable/`
 - `release/NetPulse-Local-Agent-Portable/`
 

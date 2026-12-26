@@ -3,8 +3,6 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Moon,
   Network,
   RefreshCw,
@@ -49,9 +47,6 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
   const [protocol, setProtocol] = useState<'http' | 'https'>('http');
   const [serverHost, setServerHost] = useState('127.0.0.1');
   const [serverPort, setServerPort] = useState('3000');
-  const [apiKey, setApiKey] = useState('');
-  const [hasSavedApiKey, setHasSavedApiKey] = useState(false);
-  const [showApiKey, setShowApiKey] = useState(false);
   const [intervalSec, setIntervalSec] = useState('5');
   const [assetId, setAssetId] = useState('');
   const [selectedNicId, setSelectedNicId] = useState('');
@@ -71,7 +66,6 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
         setProtocol(res.config.protocol);
         setServerHost(res.config.server_host);
         setServerPort(String(res.config.server_port));
-        setHasSavedApiKey(res.config.has_api_key);
         setIntervalSec(String(res.config.interval_sec));
         setAssetId(res.config.asset_id ? String(res.config.asset_id) : '');
         const nics = res.network_interfaces ?? [];
@@ -148,15 +142,12 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
         protocol,
         server_host: serverHost.trim(),
         server_port: Number(serverPort),
-        api_key: apiKey.trim() || undefined,
         interval_sec: Number(intervalSec),
         asset_id: assetId.trim() ? Number(assetId.trim()) : null,
         network_interface: nicSelection.network_interface,
         source_ip: nicSelection.source_ip,
       });
       setAgentData(res);
-      setHasSavedApiKey(res.config.has_api_key);
-      setApiKey('');
       setSaveMessage({
         type: 'ok',
         text: 'Configurações do servidor salvas e envio de telemetria atualizado com sucesso.',
@@ -181,7 +172,6 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
         protocol,
         server_host: serverHost.trim(),
         server_port: Number(serverPort),
-        api_key: apiKey.trim() || undefined,
         asset_id: assetId.trim() ? Number(assetId.trim()) : null,
         network_interface: nicSelection.network_interface,
         source_ip: nicSelection.source_ip,
@@ -393,35 +383,68 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
                   </div>
                 </div>
 
+                {/* Seleção de Placa de Rede / IP Local + ID do Ativo + Envio Contínuo */}
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                  <div className="sm:col-span-6">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Token / Chave de Telemetria (opcional)
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor="agent-nic-select"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      <Network className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-hidden="true" />
+                      <span>Placa de Rede / IP para Monitoramento</span>
                     </label>
-                    <div className="relative">
-                      <input
-                        type={showApiKey ? 'text' : 'password'}
-                        value={apiKey}
-                        onChange={(e) => setApiKey(e.target.value)}
-                        placeholder={
-                          hasSavedApiKey
-                            ? '•••••••• (chave salva — deixe vazio para manter)'
-                            : 'Opcional (x-telemetry-key do servidor)'
-                        }
-                        className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white pl-3 pr-9 py-1.5 text-xs font-mono text-slate-800 focus:border-sky-600 focus:outline-none"
-                      />
+                    <div className="flex items-center gap-2">
+                      <select
+                        id="agent-nic-select"
+                        value={selectedNicId}
+                        onChange={(e) => setSelectedNicId(e.target.value)}
+                        className="flex-1 min-w-0 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-sky-600 focus:outline-none"
+                      >
+                        <option value="">
+                          Automático (detectar placa de rede principal)
+                        </option>
+                        {selectedNicMissing && (
+                          <option value={selectedNicId}>
+                            {selectedNicId.replace('|', ' — ')} (salva · atualmente offline)
+                          </option>
+                        )}
+                        {physicalNics.length > 0 && (
+                          <optgroup label="Placas de Rede Físicas">
+                            {physicalNics.map((nic) => (
+                              <option key={nic.id} value={nic.id}>
+                                {nic.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {virtualNics.length > 0 && (
+                          <optgroup label="Placas Virtuais / VPN">
+                            {virtualNics.map((nic) => (
+                              <option key={nic.id} value={nic.id}>
+                                {nic.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
                       <button
                         type="button"
-                        onClick={() => setShowApiKey((v) => !v)}
-                        aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        onClick={() => void handleRefreshInterfaces()}
+                        disabled={refreshingNics}
+                        title="Atualizar placas de rede detectadas nesta máquina"
+                        aria-label="Atualizar placas de rede"
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
                       >
-                        {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${refreshingNics ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span className="hidden sm:inline">Detectar</span>
                       </button>
                     </div>
                   </div>
 
-                  <div className="sm:col-span-3">
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       ID do Ativo (opcional)
                     </label>
@@ -430,7 +453,7 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
                       min={1}
                       value={assetId}
                       onChange={(e) => setAssetId(e.target.value)}
-                      placeholder="Automático (MAC/IP)"
+                      placeholder="Auto"
                       className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-sky-600 focus:outline-none"
                     />
                   </div>
@@ -447,69 +470,9 @@ export function SystemMonitorShell({ theme, onToggleTheme }: SystemMonitorShellP
                     </label>
                   </div>
                 </div>
-
-                {/* Seleção de Placa de Rede / IP Local para Monitoramento */}
-                <div>
-                  <label
-                    htmlFor="agent-nic-select"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    <Network className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-hidden="true" />
-                    <span>Placa de Rede / IP para Monitoramento</span>
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <select
-                      id="agent-nic-select"
-                      value={selectedNicId}
-                      onChange={(e) => setSelectedNicId(e.target.value)}
-                      className="flex-1 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-sky-600 focus:outline-none"
-                    >
-                      <option value="">
-                        Automático (detectar placa de rede principal)
-                      </option>
-                      {selectedNicMissing && (
-                        <option value={selectedNicId}>
-                          {selectedNicId.replace('|', ' — ')} (salva · atualmente offline)
-                        </option>
-                      )}
-                      {physicalNics.length > 0 && (
-                        <optgroup label="Placas de Rede Físicas">
-                          {physicalNics.map((nic) => (
-                            <option key={nic.id} value={nic.id}>
-                              {nic.label}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {virtualNics.length > 0 && (
-                        <optgroup label="Placas Virtuais / VPN">
-                          {virtualNics.map((nic) => (
-                            <option key={nic.id} value={nic.id}>
-                              {nic.label}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => void handleRefreshInterfaces()}
-                      disabled={refreshingNics}
-                      title="Atualizar placas de rede detectadas nesta máquina"
-                      aria-label="Atualizar placas de rede"
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${refreshingNics ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span className="hidden sm:inline">Detectar</span>
-                    </button>
-                  </div>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Define qual IP e MAC desta máquina serão enviados ao Servidor NetPulse para conciliação e monitoramento.
-                  </p>
-                </div>
+                <p className="-mt-2 text-[11px] text-slate-500">
+                  Define qual IP e MAC desta máquina serão enviados ao Servidor NetPulse (porta 3000) para conciliação e monitoramento.
+                </p>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
